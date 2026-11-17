@@ -17,8 +17,14 @@
 //   default-on                          — no rule applied (an ad-hoc or
 //                                         document lobby keeps the legacy
 //                                         always-record behaviour)
+//   interview-*                         — an interview's call: the OrgIQ
+//                                         BFF's answer (interviewRecording.ts);
+//                                         never accepted from a client
+
+import { isInterviewRecordingLobby, type InterviewRecordingReason } from './interviewRecording';
 
 export type RecordingReason =
+  | InterviewRecordingReason
   | 'room-setting-off'
   | 'room-setting-on'
   | 'dm-both-opted-in'
@@ -28,6 +34,8 @@ export type RecordingReason =
 export interface RecordingDecision {
   enabled: boolean;
   reason: RecordingReason;
+  /** An interview's call only: whether the transcript and live captions are consented. */
+  transcribe?: boolean;
 }
 
 /** What a caller may say about recording when it creates the session. */
@@ -41,7 +49,11 @@ const KNOWN_REASONS: ReadonlySet<string> = new Set([
   'room-setting-off', 'room-setting-on', 'dm-both-opted-in', 'default-on',
 ]);
 
-/** True for the closed vocabulary above, including the parameterised DM form. */
+/**
+ * True for the vocabulary a CALLER may send (the rooms route sends its
+ * setting's), including the parameterised DM form. The interview reasons are
+ * deliberately not in it: only the BFF's answer stamps one.
+ */
 export function isRecordingReason(value: unknown): value is RecordingReason {
   return typeof value === 'string' && (KNOWN_REASONS.has(value) || value.startsWith('dm-not-opted-in:'));
 }
@@ -79,6 +91,11 @@ export async function decideRecording(input: {
   getProfile: (userId: string) => Promise<{ recordCalls?: boolean } | null>;
 }): Promise<RecordingDecision> {
   const { lobbyName, requested, callerId } = input;
+
+  // An interview's call is decided by the BFF alone (routes/videoSessions.ts
+  // asks it before this function is reached). Any path that lands here for
+  // the family has not asked, so it does not record, whatever was requested.
+  if (isInterviewRecordingLobby(lobbyName)) return { enabled: false, reason: 'interview-authority-unavailable' };
 
   if (isDmLobby(lobbyName)) {
     const parties = dmLobbyMembers(lobbyName) ?? [callerId];
