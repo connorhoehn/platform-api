@@ -5,6 +5,7 @@ import { readOrgClaim } from '../lib/org-claim';
 import { withContext } from '../lib/logger';
 import { isOrgiqCandidate, verifyOrgiqToken } from '../lib/orgiqRealtimeToken';
 import { skipAuthEnabled } from '../lib/insecureDevMode';
+import { guestInterviewId, guestMayReach, isGuestClaims } from '../lib/guestToken';
 
 // The SKIP_AUTH dev fallback: a request with no usable bearer runs as
 // `dev-user` with no organization. That identity owns nothing and projects
@@ -127,6 +128,25 @@ function orgiqPrincipal(req: Request, token: string): { user: NonNullable<Reques
   }
 }
 
+/**
+ * The guest refusal (lib/guestToken.ts), applied wherever this file attaches
+ * a caller, so every route — including one added later — refuses an interview
+ * guest unless it is one of the guest's open video-session routes naming its
+ * own lobby. 404, as a lobby refusal is: a guest learns nothing about what
+ * exists. Returns true when it answered (the caller must not call next).
+ */
+function refusedGuest(req: Request, res: Response): boolean {
+  if (!req.user?.guest || guestMayReach(req)) return false;
+  authLog.warn({ route: `${req.method} ${(req.originalUrl || '').split('?')[0]}` }, 'interview guest refused outside its video session');
+  res.status(404).json({ error: 'Not found', code: 'guest_out_of_scope' });
+  return true;
+}
+
+/** A SKIP_AUTH decode keeps the guest mark too: the dev path never widens a guest. */
+function guestOf(decoded: jwt.JwtPayload): { guest?: { interviewId: string } } {
+  return isGuestClaims(decoded) ? { guest: { interviewId: guestInterviewId(decoded) } } : {};
+}
+
 export async function requireAuth(
   req: Request,
   res: Response,
@@ -142,6 +162,7 @@ export async function requireAuth(
     const outcome = orgiqPrincipal(req, orgiqBearer);
     if ('error' in outcome) { res.status(401).json({ error: outcome.error }); return; }
     req.user = outcome.user;
+    if (refusedGuest(req, res)) return;
     next();
     return;
   }
@@ -159,7 +180,8 @@ export async function requireAuth(
       try {
         const decoded = jwt.decode(token) as jwt.JwtPayload | null;
         if (decoded && typeof decoded.sub === 'string' && decoded.sub.length > 0) {
-          req.user = { sub: decoded.sub, email: (decoded.email as string | undefined) ?? 'dev@local', orgId: readOrgClaim(decoded) };
+          req.user = { sub: decoded.sub, email: (decoded.email as string | undefined) ?? 'dev@local', orgId: readOrgClaim(decoded), ...guestOf(decoded) };
+          if (refusedGuest(req, res)) return;
           next();
           return;
         }
@@ -196,7 +218,7 @@ export async function requireAuth(
  */
 export async function optionalAuth(
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): Promise<void> {
   // This value is attached only after the document policy verifies signature,
@@ -207,6 +229,7 @@ export async function optionalAuth(
     // Invalid → proceed without a user, like an invalid Cognito token below.
     const outcome = orgiqPrincipal(req, orgiqBearer);
     if ('user' in outcome) req.user = outcome.user;
+    if (refusedGuest(req, res)) return;
     next();
     return;
   }
@@ -217,7 +240,8 @@ export async function optionalAuth(
       try {
         const decoded = jwt.decode(token) as jwt.JwtPayload | null;
         if (decoded && typeof decoded.sub === 'string' && decoded.sub.length > 0) {
-          req.user = { sub: decoded.sub, email: (decoded.email as string | undefined) ?? 'dev@local', orgId: readOrgClaim(decoded) };
+          req.user = { sub: decoded.sub, email: (decoded.email as string | undefined) ?? 'dev@local', orgId: readOrgClaim(decoded), ...guestOf(decoded) };
+          if (refusedGuest(req, res)) return;
           next();
           return;
         }

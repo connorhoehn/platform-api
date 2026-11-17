@@ -11,6 +11,8 @@ declare namespace Express {
       displayName?: string;
       /** Set when the principal came from an OrgIQ realtime token; absent for Cognito/dev. */
       authKind?: 'orgiq-hs256';
+      /** An interview guest (lib/guestToken.ts): refused everywhere but its own video session. */
+      guest?: { interviewId: string };
     };
     /** Set by serviceOnBehalfOf: the service whose signed call named `user` (NFR #72). */
     serviceActor?: string;

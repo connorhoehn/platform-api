@@ -63,9 +63,16 @@
 // (lib/lobbyAuthority.ts; the caller's own bearer, POST LOBBY_AUTHORITY_URL).
 // Any failure refuses. While on, a lobby under one of the BFF's own tenant
 // prefixes (LOBBY_AUTHORITY_TENANTS, default orgiq/assessment/social/
-// pipelines) is refused to every non-OrgIQ caller. On by default since the
+// pipelines/interviews) is refused to every non-OrgIQ caller. On by default since the
 // 6 November 2026 security review; LOBBY_AUTHORITY_REQUIRED=false = the prefix
 // rule alone.
+//
+// Interview guests (interviews tenant, row I2.2). A guest's token
+// (lib/guestToken.ts) reaches this file only on its open video-session
+// routes, and only naming its own lobby (middleware/auth.ts). The prefix rule
+// alone would pass it for EVERY `interviews:` lobby, so the lobby must also
+// equal `interviews:interview:<its interviewId>` here; the BFF's answer is
+// still asked every time and stays the per-interview gate (the waiting room).
 //
 // A refusal is 404: confirming that a DM has a call is itself a disclosure.
 // The one exception is a private room's non-member, who gets the 403 the
@@ -78,6 +85,7 @@ import { dmLobbyParticipants } from './authorize';
 import { mayUsePartition } from './partition';
 import { askLobbyAuthority, lobbyAuthorityRequired, lobbyAuthorityTenants } from './lobbyAuthority';
 import { skipAuthEnabled } from './insecureDevMode';
+import { guestLobbyName } from './guestToken';
 
 export interface LobbyAccessDeps {
   roomBySlug(orgId: string, slug: string): Promise<{ roomId: string; orgId: string; visibility?: string; createdBy?: string } | null>;
@@ -208,6 +216,9 @@ export function makeLobbyAccess(deps: LobbyAccessDeps) {
   async function decide(req: Request, lobbyName: string): Promise<boolean | AppError> {
     const userId = req.user?.sub ?? '';
     if (!userId || !lobbyName) return false;
+    // A guest: its one lobby or nothing, before any other rule (see the header).
+    const guest = req.user?.guest;
+    if (guest && (!guest.interviewId || lobbyName !== guestLobbyName(guest.interviewId))) return false;
     const tenanted = tenantLobby(lobbyName);
     const tenantRoom = tenanted ? roomSlug(tenanted.rest) : null;
 

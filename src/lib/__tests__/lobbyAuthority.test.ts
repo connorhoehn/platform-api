@@ -137,7 +137,7 @@ describe('configuration', () => {
     expect(lobbyAuthorityRequired({ LOBBY_AUTHORITY_REQUIRED: '1' } as NodeJS.ProcessEnv)).toBe(true);
     expect(lobbyAuthorityRequired({ LOBBY_AUTHORITY_REQUIRED: 'false', INSECURE_DEV_MODE: 'true' } as NodeJS.ProcessEnv)).toBe(false);
     expect(lobbyAuthorityRequired({ LOBBY_AUTHORITY_REQUIRED: ' FALSE ', INSECURE_DEV_MODE: 'true' } as NodeJS.ProcessEnv)).toBe(false);
-    expect(lobbyAuthorityTenants({} as NodeJS.ProcessEnv)).toEqual(['orgiq', 'assessment', 'social', 'pipelines']);
+    expect(lobbyAuthorityTenants({} as NodeJS.ProcessEnv)).toEqual(['orgiq', 'assessment', 'social', 'pipelines', 'interviews']);
     expect(lobbyAuthorityTenants({ LOBBY_AUTHORITY_TENANTS: 'orgiq, social' } as NodeJS.ProcessEnv)).toEqual(['orgiq', 'social']);
   });
 });
@@ -149,4 +149,57 @@ test('recorded source callback forwards exact bearer/source with redirect protec
   fetchImpl.mockResolvedValue(new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(5000)); }, cancel })));
   expect(await askLobbyAuthority('synthetic', 'assessment:doc:h:abc', { url: URL_, fetchImpl, documentSourceId: 'source' })).toBe(false);
   expect(cancel).toHaveBeenCalled();
+});
+
+describe('interview guests (lib/guestToken.ts): its own lobby only, and the BFF still asked', () => {
+  const guestReq = (interviewId: string, bearer = 'valid') =>
+    ({ user: { sub: 'guest:inv-1', orgId: 'interviews', authKind: 'orgiq-hs256', guest: { interviewId } }, headers: { authorization: `Bearer ${bearer}` } }) as unknown as Request;
+
+  it('its own lobby: admitted only when the BFF says yes, asked every time', async () => {
+    const { a, calls } = access(true, ['interviews:interview:iv-1']);
+    expect(await a.canUseLobby(guestReq('iv-1'), 'interviews:interview:iv-1')).toBe(true);
+    expect(await a.canUseLobby(guestReq('iv-1'), 'interviews:interview:iv-1')).toBe(true);
+    expect(calls).toHaveLength(2);
+    const refused = access(true, []);
+    expect(await refused.a.canUseLobby(guestReq('iv-1'), 'interviews:interview:iv-1')).toBe(false);
+  });
+
+  it('another interview\'s lobby is refused even when the BFF would admit it, and the BFF is not asked', async () => {
+    const { a, calls } = access(true, ['interviews:interview:iv-2']);
+    expect(await a.canUseLobby(guestReq('iv-1'), 'interviews:interview:iv-2')).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['interviews:room:lobby', 'interviews:dm:guest:inv-1:u-vera', 'orgiq:initiative:p-1', 'global-hangout', 'dm:guest:inv-1:u-vera'])(
+    '%s is refused', async (lobby) => {
+      const { a, calls } = access(true, [lobby]);
+      expect(await a.canUseLobby(guestReq('iv-1'), lobby)).toBe(false);
+      expect(calls).toEqual([]);
+    });
+
+  it('a guest with no interview id has no lobby', async () => {
+    const { a } = access(true, ['interviews:interview:']);
+    expect(await a.canUseLobby(guestReq(''), 'interviews:interview:')).toBe(false);
+  });
+
+  it('with the per-resource check off, a guest still reaches only its own lobby', async () => {
+    const { a } = access(false, []);
+    expect(await a.canUseLobby(guestReq('iv-1'), 'interviews:interview:iv-1')).toBe(true);
+    expect(await a.canUseLobby(guestReq('iv-1'), 'interviews:interview:iv-2')).toBe(false);
+  });
+
+  it('a staff OrgIQ caller holding interviews is unchanged', async () => {
+    const { a } = access(true, ['interviews:interview:iv-2']);
+    expect(await a.canUseLobby(orgiq('u-rina', 'valid', { orgId: 'interviews', tenants: ['interviews'] }), 'interviews:interview:iv-2')).toBe(true);
+  });
+
+  it('the default governed tenants include interviews: a non-OrgIQ caller is refused there', async () => {
+    expect(lobbyAuthorityTenants({} as NodeJS.ProcessEnv)).toContain('interviews');
+    const a = makeLobbyAccess({
+      roomBySlug: async () => null, isRoomMember: async () => false, isChannelMember: async () => false,
+      documentExists: async () => false, assertCanReadDocument: async () => { throw new Error('404'); },
+      governedTenant: (t) => lobbyAuthorityTenants({} as NodeJS.ProcessEnv).includes(t),
+    });
+    expect(await a.canUseLobby(cognito('u-1', 'interviews'), 'interviews:interview:iv-1')).toBe(false);
+  });
 });

@@ -26,7 +26,7 @@ runs as follows:
    was retired), 404 (a BFF without the route), 5xx, a 3-second timeout, a
    malformed body, or `LOBBY_AUTHORITY_URL` unset.
 4. A lobby under one of the BFF's tenant prefixes (`LOBBY_AUTHORITY_TENANTS`,
-   default `orgiq,assessment,social,pipelines`) is refused to every non-OrgIQ
+   default `orgiq,assessment,social,pipelines,interviews`) is refused to every non-OrgIQ
    caller. Without this, a Cognito or SKIP_AUTH dev bearer naming
    `orgiq:initiative:<id>` would fall through to the open ad-hoc rule.
 
@@ -74,6 +74,25 @@ for local development without the BFF only.
 |-----|---------|---------|
 | `LOBBY_AUTHORITY_REQUIRED` | on | anything but `false` keeps steps 2–4 on |
 | `LOBBY_AUTHORITY_URL` | — | The BFF route, e.g. `http://host.docker.internal:3001/api/realtime/lobby-access` |
-| `LOBBY_AUTHORITY_TENANTS` | `orgiq,assessment,social,pipelines` | Prefixes that only an OrgIQ token, with BFF admission, can reach |
+| `LOBBY_AUTHORITY_TENANTS` | `orgiq,assessment,social,pipelines,interviews` | Prefixes that only an OrgIQ token, with BFF admission, can reach |
 
-Tests: `src/lib/__tests__/lobbyAuthority.test.ts`.
+## Interview guests
+
+The interviews tenant's candidate holds a guest realtime token: the same
+verification as a staff token, plus a `guest: { interviewId, inviteId }` claim
+and the role `interview-guest` (either one marks a guest:
+`isGuestClaims` in `src/lib/guestToken.ts`). `requireAuth` and `optionalAuth`
+refuse a guest with 404 on every route except these, and on these only when
+`body.lobbyName` is `interviews:interview:<its interviewId>`:
+
+- `POST /api/video/sessions`
+- `POST /api/video/sessions/:sessionId/join`
+- `POST /api/video/sessions/:sessionId/call-binding`
+- `POST /api/video/sessions/:sessionId/refresh-token`
+
+On those the lobby check above still runs (with the same interview-id
+equality), and the BFF is asked every time; `call-binding` also asks for the
+call seat. Recordings, captions, transcripts, reactions, share links and
+`/end` are refused to a guest.
+
+Tests: `src/lib/__tests__/lobbyAuthority.test.ts`, `src/__tests__/guest-scope.test.ts`.

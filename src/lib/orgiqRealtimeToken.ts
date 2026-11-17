@@ -21,6 +21,7 @@
 // path changes.
 
 import jwt from 'jsonwebtoken';
+import { guestInterviewId, isGuestClaims } from './guestToken';
 
 export const ORGIQ_TOKEN_KIND = 'orgiq-hs256';
 export const ORGIQ_DEFAULT_ISSUER = 'orgiq-middleware';
@@ -39,6 +40,12 @@ export interface OrgiqPrincipal {
   tenants?: string[];
   displayName?: string;
   authKind: typeof ORGIQ_TOKEN_KIND;
+  /**
+   * Set only on an interview guest's token (lib/guestToken.ts `isGuestClaims`):
+   * the one interview it names, '' when malformed. middleware/auth.ts refuses
+   * a guest everywhere but its own video session.
+   */
+  guest?: { interviewId: string };
 }
 
 function secret(): string {
@@ -91,5 +98,6 @@ export function verifyOrgiqToken(token: string): OrgiqPrincipal {
     ...(tenants.length > 0 ? { tenants } : {}),
     ...(typeof payload.displayName === 'string' && payload.displayName ? { displayName: payload.displayName } : {}),
     authKind: ORGIQ_TOKEN_KIND,
+    ...(isGuestClaims(payload) ? { guest: { interviewId: guestInterviewId(payload) } } : {}),
   };
 }
