@@ -20,6 +20,7 @@ import { definitionsRepo } from './pipeline/definitions-repository';
 import { internalWorkGraphRouter } from './routes/internal-work-graph';
 import { internalPipelineAccessRouter } from './routes/internal-pipeline-access';
 import { internalVideoSessionsRouter } from './routes/internal-video-sessions';
+import { internalRecordingsRouter } from './routes/internal-recordings';
 
 /**
  * Which requests the GLOBAL `express.json()` is allowed to consume.
@@ -124,6 +125,8 @@ export function createApp(): express.Application {
   // Document calls: the gateway reports a person gone / a call empty after
   // the rejoin grace (tab closed without Leave).
   app.use('/internal/video-sessions', internalVideoSessionsRouter);
+  // The BFF erases an interview's recordings (retention, a deletion request).
+  app.use('/internal/recordings', internalRecordingsRouter);
 
   // Pipeline webhooks — public endpoints (no auth) for external systems to
   // fire pipelines. Mounted BEFORE requireAuth because webhook callers don't

@@ -142,7 +142,8 @@ describe('guest scope: the walk', () => {
     const outside = [...new Set(routes.filter((r) => !r.behindAuth).map((r) => r.path.split('/').slice(0, 3).join('/').replace(/\/$/, '')))].sort();
     // health + liveness (public), /internal (loopback or service signature),
     // /hooks (HMAC), /api/admin (ADMIN_TOKEN). A new mount here must be thought about for guests.
-    const known = ['/api/admin', '/api/health', '/health', '/hooks/lvs', '/hooks/pipeline', '/internal/bus-publish-timing', '/internal/metrics', '/internal/pipeline-access', '/internal/video-sessions', '/internal/work-graph', '/livez'];
+    // /internal/recordings (D5's erase): service-signed, a guest's bearer is never read there.
+    const known = ['/api/admin', '/api/health', '/health', '/hooks/lvs', '/hooks/pipeline', '/internal/bus-publish-timing', '/internal/metrics', '/internal/pipeline-access', '/internal/recordings', '/internal/video-sessions', '/internal/work-graph', '/livez'];
     expect(outside).toEqual(known);
   });
 

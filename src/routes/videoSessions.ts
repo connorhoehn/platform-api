@@ -33,6 +33,14 @@ import { VIDEO_API_URL } from '../lib/video-auth';
 import { videoSessionRepo, callReactionRepo, profileRepo, workSourceAccountRepo, hangoutRoomRepo } from '../repositories';
 import { resolveHangoutMedia } from '../lib/hangout-media';
 import { decideRecording } from '../recordings/recordingDecision';
+import {
+  askInterviewRecordingDecision,
+  bearerOf,
+  interviewRecordingConfiguration,
+  isInterviewRecordingLobby,
+  type InterviewRecordingDecision,
+} from '../recordings/interviewRecording';
+import { isGuestClaims } from '../lib/guestToken';
 import { VideoSessionRecord } from '../repositories/VideoSessionRepository';
 import {
   asyncHandler,
@@ -363,7 +371,13 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const lobbyName = resolveLobbyName(body) ?? randomUUID();
-    const findOrCreate = body.findOrCreate === true;
+    // An interview guest (the candidate) never MAKES its call: it may only
+    // find the one the panel already started. So the session row, LVS's
+    // creator and `hostOf` always name a staff seat, and nothing a later rule
+    // trusts (end for everyone, grant/revoke publishing, the recording and
+    // captions decision, the owner's delete) can ever name the guest.
+    const guestCaller = isGuestClaims(req.user as unknown as Record<string, unknown>);
+    const findOrCreate = body.findOrCreate === true || guestCaller;
     const userId = req.user!.sub;
     // The call's partition: a tenant-prefixed lobby (`social:dm:…`) lives in
     // its tenant when the caller may use it (lib/partition.ts), else the
@@ -372,6 +386,11 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
     const organizationId = lobbyTenant && mayUsePartition(req.user, lobbyTenant) ? lobbyTenant : req.user!.orgId;
     // NFR #175: only someone who may use this lobby opens (or finds) its call.
     await lobbyAccess().assertLobbyAccess(req, lobbyName);
+    const interviewCall = isInterviewRecordingLobby(lobbyName);
+    if (guestCaller && !(await videoSessionRepo.findActiveByLobbyName(lobbyName))) {
+      // The guest router's one not-found: a guest learns nothing more.
+      throw new NotFoundError('Session not found');
+    }
     // In-document calls: `kind: 'document-review'` + title / documentIds /
     // media. Null for every other caller, whose rows stay exactly as before.
     const hangout = await resolveHangoutMedia(lobbyName, (org, slug) => hangoutRoomRepo.getRoomBySlug(org, slug));
@@ -423,7 +442,18 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
     // post "No speech was found" transcripts. Only an explicit
     // `recordingConfiguration.enabled: true` goes through the usual decision.
     const documentCallNotRecorded = callFields && incomingRecordingConfig?.enabled !== true;
-    const recordingDecision: { enabled: boolean; reason: string } = hangout
+    // An interview's call (recordings/interviewRecording.ts) records only on
+    // the BFF's word, asked here with the creating caller's own bearer;
+    // `recordingConfiguration` from the client is ignored for the family. A
+    // guest never creates (above), so it is never the one asked.
+    const interviewDecision: InterviewRecordingDecision | null = !interviewCall
+      ? null
+      : guestCaller
+      ? { enabled: false, transcribe: false, reason: 'interview-refused' }
+      : await askInterviewRecordingDecision(bearerOf(req.headers), lobbyName);
+    const recordingDecision: { enabled: boolean; reason: string; transcribe?: boolean } = interviewDecision
+      ? interviewDecision
+      : hangout
       ? { enabled: hangout.recordingEnabled, reason: hangout.recordingEnabled ? 'room-setting-on' : 'room-setting-off' }
       : documentCallNotRecorded
       ? { enabled: false, reason: 'document-call-not-recorded' }
@@ -436,6 +466,7 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
         getProfile: (id) => profileRepo.getProfile(id),
       });
     const profileFromBody = (() => {
+      if (interviewDecision) return undefined;
       const raw = incomingRecordingConfig?.recordingProfile;
       if (raw === undefined) return undefined;
       if (isRecordingProfile(raw)) return raw;
@@ -444,7 +475,9 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
     // A recorded hangout needs per-person audio and transcription for its
     // dialogue summary. The saved room setting is authoritative, including
     // breakouts; a joining client cannot downgrade this to a broadcast profile.
-    const recordingConfiguration = hangout
+    const recordingConfiguration = interviewDecision
+      ? interviewRecordingConfiguration(interviewDecision)
+      : hangout
       ? { enabled: recordingDecision.enabled, destination: 'local', recordingProfile: 'hangout', transcribe: true }
       : incomingRecordingConfig
       ? {
@@ -567,6 +600,14 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
         res.status(200).json({ sessionId: existing.sessionId, reused: true, recording: existing.recording ?? recordingDecision, ...callFieldsOut(row) });
         return;
       }
+    }
+
+    // A guest only ever finds the panel's call. LVS reporting a fresh one
+    // means the row it was let through on is stale: write nothing naming the
+    // guest and answer as if there were no call (LVS reaps an empty channel).
+    if (guestCaller) {
+      log.warn({ lobbyName, reused }, '[videoSessions] guest create found no live call — refused');
+      throw new NotFoundError('Session not found');
     }
 
     // Either fresh create or reused-by-LVS-but-not-in-DDB. Write a fresh
@@ -1816,6 +1857,13 @@ videoSessionsRouter.post('/captions', requireAuth, asyncHandler(async (req: Requ
   const access = lobbyAccess();
   const allowed = await Promise.all(sessionsOnChannel.map((x) => access.canUseLobby(req, x.documentId).catch(() => false)));
   if (!allowed.some(Boolean)) throw new NotFoundError('Session not found');
+  // An interview's call is captioned only when its session's decision (the
+  // BFF's answer, recordings/interviewRecording.ts) consented to the
+  // transcript; a guest never reaches this route. Turning captions off stays
+  // open to anyone who may use the lobby.
+  if (enabled && sessionsOnChannel.some((x) => isInterviewRecordingLobby(x.documentId) && x.recording?.transcribe !== true)) {
+    throw new AppError(403, 'Captions are off for this interview');
+  }
   if (enabled) {
     const out = await startLiveCaptions({ channelArn, userId: req.user?.sub ?? 'system' });
     res.json({ enabled: true, runId: out.runId, pipelineId: out.pipelineId, reused: out.reused, ...(out.tapIds ? { tapIds: out.tapIds } : {}) });

@@ -50,6 +50,8 @@ import {
 } from '../middleware/error-handler';
 import log from '../lib/logger';
 import { askLobbyAuthority } from '../lib/lobbyAuthority';
+import { askInterviewRecordingAccess, bearerOf, isInterviewRecordingLobby } from '../recordings/interviewRecording';
+import { isGuestClaims } from '../lib/guestToken';
 import { hasControlChar } from '../lib/controlChars';
 import type { RecordingListRow } from '../repositories/CallRecordingRepository';
 import { lvsAdminAuthHeader } from '../lib/lvsAdminToken';
@@ -66,6 +68,10 @@ recordingsRouter.post('/recordings/:recordingId/transcribe', requireAuth, asyncH
   // NFR #175: a participant of the call only (`recording:read`, 404 otherwise),
   // like every other /recordings/:recordingId route — not any logged-in user.
   const rec = await requireOwnRecording(req, recordingId);
+  // An interview's transcript is decided once, with the candidate's consent,
+  // when the call is made (recordings/interviewRecording.ts); nobody adds one
+  // afterwards.
+  if (isInterviewRecordingLobby(rec.lobbyName)) throw new AppError(403, 'An interview recording is transcribed only as its call decided');
   const attempt = await startRecordingTranscription(rec, req.user!.sub);
   res.status(202).json({ ...attempt, pipelineId: CALL_TRANSCRIPTION_PIPELINE_ID, recordingId: rec.recordingId });
 }));
@@ -99,6 +105,14 @@ recordingsRouter.get(
     // member list, which we look up and hand to the policy. A lookup failure
     // yields no memberIds, and the policy denies — it never falls open.
     if (lobbyName) {
+      if (isInterviewRecordingLobby(lobbyName)) {
+        // An interview's recordings: the BFF's panel-side answer, asked now,
+        // is the whole rule; being in the call is neither needed nor enough.
+        if (!await mayReadInterviewRecording(req, lobbyName)) throw new NotFoundError('recording not found');
+        const { items, cursor: next } = await callRecordingRepo.listByLobbyName(lobbyName, limit, cursor);
+        res.json({ items: await withListTokens(withListView(await settleComposeForList(items))), cursor: next ?? null });
+        return;
+      }
       if (lobbyName.startsWith('assessment:doc:')) {
         // A document's hash alone is not a source resource. Read only the
         // caller's own index and verify each exact stored source context.
@@ -326,6 +340,14 @@ async function requireOwnRecording(
   if (!resolved) {
     throw new NotFoundError('recording not found');
   }
+  // An interview's recording (recordings/interviewRecording.ts): the panel
+  // side only, on the BFF's answer asked every time. It replaces the
+  // participant rule: the candidate was a participant and is never allowed,
+  // and the opening's hiring manager may not have been in the call.
+  if (isInterviewRecordingLobby(resolved.detail.lobbyName)) {
+    if (!await mayReadInterviewRecording(req, resolved.detail.lobbyName!)) throw new NotFoundError('recording not found');
+    return resolved.detail;
+  }
   // NOTE — deliberately no `resource.tenant`.
   //
   // `CallRecording.orgId` is populated on 0 of 200 live rows: the recording
@@ -348,6 +370,16 @@ async function requireOwnRecording(
   return resolved.detail;
 }
 
+/**
+ * May this caller list or play an interview's recording? Never a guest, and
+ * otherwise only on the BFF's `{ allowed: true }` for that lobby, asked with
+ * the caller's own bearer every time (contract D3).
+ */
+async function mayReadInterviewRecording(req: Request, lobbyName: string): Promise<boolean> {
+  if (isGuestClaims(req.user as unknown as Record<string, unknown>)) return false;
+  return askInterviewRecordingAccess(bearerOf(req.headers), lobbyName);
+}
+
 async function assertRecordingDocumentRead(req: Request, row: Pick<CallRecording, 'lobbyName' | 'documentContext'>): Promise<void> {
   if (!row.lobbyName?.startsWith('assessment:doc:')) return;
   const context = recordingArtifactContext(row.lobbyName, row.documentContext);
@@ -362,8 +394,15 @@ async function recheckRecordingDocument(req: Request, row: CallRecording): Promi
 }
 async function documentReadableList(req: Request, rows: RecordingListRow[]): Promise<RecordingListRow[]> {
   const visible: RecordingListRow[] = [];
+  // One question per interview lobby per list, asked now (never cached past it).
+  const interviewAnswers = new Map<string, Promise<boolean>>();
   for (let offset = 0; offset < rows.length; offset += 4) {
     const batch = await Promise.all(rows.slice(offset, offset + 4).map(async row => {
+      if (isInterviewRecordingLobby(row.lobbyName)) {
+        const lobby = row.lobbyName!;
+        if (!interviewAnswers.has(lobby)) interviewAnswers.set(lobby, mayReadInterviewRecording(req, lobby));
+        return await interviewAnswers.get(lobby)! ? row : null;
+      }
       if (!row.lobbyName?.startsWith('assessment:doc:')) return row;
       try {
         // GSI metadata alone cannot prove current participant membership.
@@ -497,6 +536,9 @@ recordingsRouter.patch(
     const parsed = parseExpiryBody(req.body);
     if ('error' in parsed) { res.status(400).json({ error: parsed.error }); return; }
     const detail = await requireOwnRecording(req, recordingId);
+    // An interview's media is kept for the deployment's retention period and
+    // erased by the BFF (POST /internal/recordings/erase); nobody moves it.
+    if (isInterviewRecordingLobby(detail.lobbyName)) throw new AppError(403, 'An interview recording is kept for its retention period');
     await callRecordingRepo.updateExpiry(detail, parsed.expiresAt);
     log.info({ recordingId, callId: detail.callId, expiresAt: parsed.expiresAt?.toISOString() ?? null, by: (req as any).user?.sub }, 'recording expiry changed');
     res.json({ recordingId, expiresAt: parsed.expiresAt ? parsed.expiresAt.toISOString() : null });
@@ -796,6 +838,9 @@ recordingsRouter.post(
     // Participant gate — only people who were in the call can create
     // share-links.
     const match = await requireOwnRecording(req, recordingId);
+    // No share links for an interview's recording: it plays for the panel
+    // side only, signed in, on the BFF's answer.
+    if (isInterviewRecordingLobby(match.lobbyName)) throw new AppError(403, 'Share links are off for interview recordings');
 
     const shareToken = randomBytes(24).toString('base64url');
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
@@ -859,6 +904,9 @@ recordingsRouter.get(
     }
     const detail = await callRecordingRepo.getRecording(link.callId, link.recordingId);
     if (!detail) throw new NotFoundError('recording missing');
+    // A link minted before the family was refused share links (or by any other
+    // path) still never plays an interview's recording.
+    if (isInterviewRecordingLobby(detail.lobbyName)) throw new NotFoundError('share link not found');
 
     // Bump view count — fire-and-forget so a DDB hiccup doesn't fail
     // the playback request.
