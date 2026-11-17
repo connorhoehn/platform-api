@@ -81,11 +81,12 @@ async function call(method: string, url: string, body: unknown, user: Record<str
   return res;
 }
 
+type FetchResponse = globalThis.Response;
 const lvsCreated = (arn = 'arn:iv', found = false) => new Response(JSON.stringify({ sessionId: arn, channelArn: arn, sessionFound: found }), { status: 200 });
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
 /** Route the global fetch: the BFF's decision answer, else LVS. */
-function world(decision: (() => Promise<Response>) | null, lvs: () => Response = () => lvsCreated()) {
+function world(decision: (() => Promise<FetchResponse>) | null, lvs: () => FetchResponse = () => lvsCreated()) {
   mockFetch.mockImplementation(async (url: string) => {
     if (String(url).startsWith(BFF)) {
       if (!decision) throw new Error(`BFF asked unexpectedly: ${url}`);
@@ -146,7 +147,7 @@ describe('an interview\'s call: the decision waits for the BFF', () => {
     ['500', async () => json(500, { record: true, transcribe: true }), 'interview-authority-unavailable'],
     ['timeout', async () => { const e = new Error('aborted'); e.name = 'TimeoutError'; throw e; }, 'interview-authority-unavailable'],
   ])('fails closed on a %s from the BFF; the call still opens, unrecorded', async (_label, answer, reason) => {
-    world(answer as () => Promise<Response>);
+    world(answer as () => Promise<FetchResponse>);
     const res = await call('POST', '/api/video/sessions', { lobbyName: LOBBY, findOrCreate: true });
     expect(res.statusCode).toBe(201);
     expect(res.body.recording).toEqual({ enabled: false, transcribe: false, reason });
