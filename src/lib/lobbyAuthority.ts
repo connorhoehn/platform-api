@@ -59,7 +59,7 @@ export function lobbyAuthorityUrl(env: NodeJS.ProcessEnv = process.env): string 
 /** The tenant prefixes whose lobbies only the BFF admits (comma list). */
 export function lobbyAuthorityTenants(env: NodeJS.ProcessEnv = process.env): string[] {
   const raw = (env.LOBBY_AUTHORITY_TENANTS ?? '').trim();
-  return (raw ? raw.split(',') : ['orgiq', 'assessment', 'social', 'pipelines']).map((t) => t.trim()).filter(Boolean);
+  return (raw ? raw.split(',') : ['orgiq', 'assessment', 'social', 'pipelines', 'interviews']).map((t) => t.trim()).filter(Boolean);
 }
 
 let warnedNoUrl = false;
