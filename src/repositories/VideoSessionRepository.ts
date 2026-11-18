@@ -19,6 +19,7 @@ import {
   VideoSessionAttendance,
   VideoSessionStore,
   DocumentCallFieldsPatch,
+  VideoSessionRecordingDecision,
   computeEndedSessionTtl,
   participantSupersedes,
   sameVideoCallBinding,
@@ -273,6 +274,22 @@ export class VideoSessionRepository extends BaseRepository implements VideoSessi
       ExpressionAttributeValues: values,
     });
     return { ...existing, ...Object.fromEntries(entries) } as VideoSessionRecord;
+  }
+
+  async setRecordingDecision(
+    documentId: string,
+    sessionId: string,
+    recording: VideoSessionRecordingDecision,
+  ): Promise<VideoSessionRecord | null> {
+    const existing = await this.getSession(documentId, sessionId);
+    if (!existing) return null;
+    await this.updateItem({
+      Key: { documentId, sessionId },
+      UpdateExpression: 'SET #recording = :recording',
+      ExpressionAttributeNames: { '#recording': 'recording' },
+      ExpressionAttributeValues: { ':recording': recording },
+    });
+    return { ...existing, recording };
   }
 
   async findActiveByReviewDocument(documentId: string): Promise<VideoSessionRecord[]> {

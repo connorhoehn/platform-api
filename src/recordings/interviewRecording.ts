@@ -4,8 +4,10 @@
 // answers and knows who the interview's panel is.
 //
 //   Does this call record?           POST <lobby authority base>/recording-decision
-//     asked once, when the session is made, with the creating caller's own
-//     bearer; 200 `{ record, transcribe, reason }`. `record === true` in a 200
+//     asked when the session is made, with the creating caller's own bearer,
+//     and again while the answer may still turn to yes (consent not answered
+//     yet) each time someone finds the live call to join it, with theirs
+//     (recordings/interviewRecordingLive.ts); 200 `{ record, transcribe, reason }`. `record === true` in a 200
 //     is the only yes, and `transcribe === true` in a 200 the only yes for the
 //     transcript and live captions. Whatever the client sent in
 //     `recordingConfiguration` is ignored for this family.
@@ -83,6 +85,14 @@ export const INTERVIEW_RECORDING_REASONS: ReadonlySet<string> = new Set<Intervie
   'interview-not-consented', 'interview-refused', 'interview-authority-unavailable', 'interview-decision-unknown',
 ]);
 
+/** The no answers that may still turn to yes while the call runs. */
+const MAY_STILL_RECORD: ReadonlySet<string> = new Set(['interview-consent-missing', 'interview-authority-unavailable']);
+
+/** May this decision still turn to yes during the call? */
+export function isOpenInterviewDecision(reason: unknown): boolean {
+  return typeof reason === 'string' && MAY_STILL_RECORD.has(reason);
+}
+
 /** The reasons the BFF itself may send in a 200 (contract D2). */
 const BFF_NO_REASONS: ReadonlySet<string> = new Set([
   'interview-recording-declined', 'interview-consent-missing', 'interview-not-open',
@@ -159,18 +169,26 @@ async function ask(route: 'recording-decision' | 'recording-access', bearer: str
 }
 
 /**
- * Does this interview's call record, and is it transcribed? Asked once, when
- * the session is made, with the creating caller's bearer. Never throws.
+ * The BFF's D2 answer body `{ record, transcribe, reason }` as a decision:
+ * `record === true` is the only yes; a no keeps the BFF's reason when it is
+ * one this service knows. Used for an asked answer and a pushed one
+ * (POST /internal/recordings/interview-decision).
+ */
+export function decisionFromBffAnswer(body: Record<string, unknown>): InterviewRecordingDecision {
+  const transcribe = body.transcribe === true;
+  if (body.record === true) return { enabled: true, transcribe, reason: 'interview-consented' };
+  const said = body.reason;
+  return { enabled: false, transcribe, reason: typeof said === 'string' && BFF_NO_REASONS.has(said) ? said as InterviewRecordingReason : 'interview-not-consented' };
+}
+
+/**
+ * Does this interview's call record, and is it transcribed? Asked when the
+ * session is made, with the creating caller's bearer, and again by a joiner
+ * while the call's answer is still open. Never throws.
  */
 export async function askInterviewRecordingDecision(bearer: string, lobbyName: string, opts: AskOptions = {}): Promise<InterviewRecordingDecision> {
   const answer = await ask('recording-decision', bearer, lobbyName, opts);
-  if (answer.status === 200 && answer.body) {
-    const record = answer.body.record === true;
-    const transcribe = answer.body.transcribe === true;
-    if (record) return { enabled: true, transcribe, reason: 'interview-consented' };
-    const said = answer.body.reason;
-    return { enabled: false, transcribe, reason: typeof said === 'string' && BFF_NO_REASONS.has(said) ? said as InterviewRecordingReason : 'interview-not-consented' };
-  }
+  if (answer.status === 200 && answer.body) return decisionFromBffAnswer(answer.body);
   if (answer.status === 403) return { enabled: false, transcribe: false, reason: 'interview-refused' };
   if (answer.status !== 'unreachable') log.warn({ status: answer.status }, 'interview recording decision refused (non-403)');
   return { enabled: false, transcribe: false, reason: 'interview-authority-unavailable' };
@@ -192,11 +210,16 @@ export async function askInterviewRecordingAccess(bearer: string, lobbyName: str
  * The LVS recording configuration for an interview's call: decided by the BFF
  * alone, never by the client. Per-person audio with the transcript when both
  * are consented (`hangout`), per-person audio without it when only the
- * recording is (`dm`'s shape), nothing otherwise.
+ * recording is (`dm`'s shape), nothing otherwise. A no that may still turn to
+ * yes during the call (consent not answered yet, the BFF not reachable) gets
+ * `dm`'s shape switched OFF, so the BFF's later yes can switch it on without
+ * LVS ever recording before then (recordings/interviewRecordingLive.ts); LVS
+ * cannot change a running call's profile, so that recording has no transcript.
  */
 export function interviewRecordingConfiguration(decision: InterviewRecordingDecision): {
   enabled: boolean; destination: 'local'; recordingProfile: 'hangout' | 'dm' | 'none'; transcribe: boolean;
 } {
+  if (!decision.enabled && isOpenInterviewDecision(decision.reason)) return { enabled: false, destination: 'local', recordingProfile: 'dm', transcribe: false };
   if (!decision.enabled) return { enabled: false, destination: 'local', recordingProfile: 'none', transcribe: false };
   return decision.transcribe
     ? { enabled: true, destination: 'local', recordingProfile: 'hangout', transcribe: true }

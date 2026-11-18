@@ -46,7 +46,7 @@ const D2_OK: Array<[string, Record<string, unknown>, { enabled: boolean; transcr
   ['recording consented, transcript declined', { record: true, transcribe: false, reason: 'interview-consented' }, { enabled: true, transcribe: false, reason: 'interview-consented' }, 'dm'],
   ['recording declined, transcript consented', { record: false, transcribe: true, reason: 'interview-recording-declined' }, { enabled: false, transcribe: true, reason: 'interview-recording-declined' }, 'none'],
   ['both declined', { record: false, transcribe: false, reason: 'interview-recording-declined' }, { enabled: false, transcribe: false, reason: 'interview-recording-declined' }, 'none'],
-  ['no usable answers', { record: false, transcribe: false, reason: 'interview-consent-missing' }, { enabled: false, transcribe: false, reason: 'interview-consent-missing' }, 'none'],
+  ['no usable answers', { record: false, transcribe: false, reason: 'interview-consent-missing' }, { enabled: false, transcribe: false, reason: 'interview-consent-missing' }, 'dm'], // armed but off: a later yes may switch it on mid-call
   ['interview not in a call state', { record: false, transcribe: false, reason: 'interview-not-open' }, { enabled: false, transcribe: false, reason: 'interview-not-open' }, 'none'],
 ];
 

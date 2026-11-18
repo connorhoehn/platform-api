@@ -120,6 +120,20 @@ export function participantSupersedes(
   return existing.userId === incoming.userId;
 }
 
+/**
+ * Whether a call records and why (see recordings/recordingDecision.ts).
+ * `canStartLater` marks an interview's call made before the BFF could say yes
+ * (consent not yet answered): LVS holds a switched-off per-person recording
+ * configuration for it, so the BFF's later yes can switch recording on
+ * mid-call (recordings/interviewRecordingLive.ts). Absent everywhere else.
+ */
+export interface VideoSessionRecordingDecision {
+  enabled: boolean;
+  reason: string;
+  transcribe?: boolean;
+  canStartLater?: boolean;
+}
+
 export interface VideoSessionRecord {
   /** Lobby name (a/k/a documentId; field kept for back-compat). */
   documentId: string;
@@ -150,7 +164,7 @@ export interface VideoSessionRecord {
    * (see recordings/recordingDecision.ts). Absent on rows written before the
    * decision was recorded; readers must treat that as "unknown", not "off".
    */
-  recording?: { enabled: boolean; reason: string; transcribe?: boolean };
+  recording?: VideoSessionRecordingDecision;
   /**
    * In-document calls (docs/design/document-calls/SPEC.md §4.1 in
    * realtime-examples). All optional: rows written by every other caller
@@ -259,6 +273,16 @@ export interface VideoSessionStore {
     documentId: string,
     sessionId: string,
     patch: DocumentCallFieldsPatch,
+  ): Promise<VideoSessionRecord | null>;
+  /**
+   * Replace the row's recording decision (an interview's call re-decided
+   * mid-call, recordings/interviewRecordingLive.ts). Returns the row as it is
+   * after the write, or null when the row does not exist.
+   */
+  setRecordingDecision(
+    documentId: string,
+    sessionId: string,
+    recording: VideoSessionRecordingDecision,
   ): Promise<VideoSessionRecord | null>;
   /**
    * Active document calls whose review list contains `documentId` — a call

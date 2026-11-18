@@ -111,3 +111,84 @@ describe('POST /internal/recordings/erase', () => {
     expect(recordingEraseServices({ RECORDING_ERASE_SERVICE_IDS: ' a , b ' })).toEqual(['a', 'b']);
   });
 });
+
+describe('POST /internal/recordings/interview-decision', () => {
+  const prev = process.env.SERVICE_AUTH_SECRET;
+  beforeAll(() => { process.env.SERVICE_AUTH_SECRET = SECRET; delete process.env.RECORDING_ERASE_SERVICE_IDS; });
+  afterAll(() => { if (prev === undefined) delete process.env.SERVICE_AUTH_SECRET; else process.env.SERVICE_AUTH_SECRET = prev; });
+
+  type Rec = { enabled: boolean; reason: string; transcribe?: boolean; canStartLater?: boolean };
+  function live(recording: Rec | null, lvsTakesIt = true) {
+    const row = recording && { documentId: LOBBY, sessionId: 's-1', channelArn: 'arn:iv', status: 'active' as const, startedBy: 'lead-1',
+      participants: [], startedAt: '2026-11-18T00:00:00Z', recording };
+    const switched: boolean[] = [];
+    const written: Rec[] = [];
+    return {
+      switched, written,
+      deps: {
+        sessions: {
+          findActiveByLobbyName: async (lobby: string) => (lobby === LOBBY ? row as never : null),
+          setRecordingDecision: async (_l: string, _s: string, next: Rec) => { written.push(next); return { ...row, recording: next } as never; },
+        },
+        setLvsRecording: async (_arn: string, enabled: boolean) => { switched.push(enabled); return lvsTakesIt; },
+      },
+    };
+  }
+
+  async function push(deps: ReturnType<typeof live>['deps'], body: Record<string, unknown>, sign: 'aws-agentcore' | 'realtime-examples' | 'none' = 'aws-agentcore') {
+    const app = express();
+    app.use(express.json());
+    app.use('/internal/recordings', createInternalRecordingsRouter(memoryStore(), deps));
+    const server = app.listen(0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (sign !== 'none') headers[SERVICE_AUTH_HEADER] = signEnvelope(body, { secret: SECRET, serviceId: sign });
+      const res = await fetch(`http://127.0.0.1:${port}/internal/recordings/interview-decision`, { method: 'POST', headers, body: JSON.stringify(body) });
+      return { status: res.status, json: await res.json() as Record<string, unknown> };
+    } finally {
+      server.close();
+    }
+  }
+
+  const waiting: Rec = { enabled: false, transcribe: false, reason: 'interview-consent-missing', canStartLater: true };
+  const yes = { lobbyName: LOBBY, record: true, transcribe: true, reason: 'interview-consented' };
+
+  it('the candidate answered yes from inside the call: recording switches on', async () => {
+    const w = live(waiting);
+    const res = await push(w.deps, yes);
+    expect(res).toEqual({ status: 200, json: { applied: true, sessionId: 's-1', recording: { enabled: true, transcribe: false, reason: 'interview-consented' } } });
+    expect(w.switched).toEqual([true]);
+  });
+
+  it('a no stops a call that records, and stamps why', async () => {
+    const w = live({ enabled: true, transcribe: false, reason: 'interview-consented', canStartLater: true });
+    const res = await push(w.deps, { lobbyName: LOBBY, record: false, transcribe: false, reason: 'interview-recording-declined' });
+    expect(w.switched).toEqual([false]);
+    expect(res.json.recording).toEqual({ enabled: false, transcribe: false, reason: 'interview-recording-declined' });
+  });
+
+  it('a yes never starts a call that was not made waiting (LVS not armed for it, or already declined)', async () => {
+    for (const rec of [{ enabled: false, reason: 'interview-consent-missing' }, { enabled: false, reason: 'interview-recording-declined', canStartLater: true }]) {
+      const w = live(rec);
+      await push(w.deps, yes);
+      expect(w.switched).toEqual([]);
+      expect(w.written).toEqual([]);
+    }
+  });
+
+  it('no live call: nothing to apply', async () => {
+    expect(await push(live(null).deps, yes)).toEqual({ status: 200, json: { applied: false } });
+  });
+
+  it('refuses an unsigned call, another service, a non-interview lobby and a missing answer, switching nothing', async () => {
+    for (const [body, sign, status] of [
+      [yes, 'none', 401], [yes, 'realtime-examples', 401],
+      [{ ...yes, lobbyName: 'orgiq:initiative:p1' }, 'aws-agentcore', 400], [{ lobbyName: LOBBY }, 'aws-agentcore', 400],
+    ] as const) {
+      const w = live(waiting);
+      expect((await push(w.deps, body, sign)).status).toBe(status);
+      expect(w.switched).toEqual([]);
+    }
+  });
+});

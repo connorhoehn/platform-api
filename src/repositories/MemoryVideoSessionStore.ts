@@ -18,6 +18,7 @@ import {
   VideoSessionParticipant,
   VideoSessionStore,
   DocumentCallFieldsPatch,
+  VideoSessionRecordingDecision,
   computeEndedSessionTtl,
   participantSupersedes,
   sameVideoCallBinding,
@@ -193,6 +194,17 @@ export class MemoryVideoSessionStore implements VideoSessionStore {
       if (v === undefined) continue;
       (rec as unknown as Record<string, unknown>)[k] = Array.isArray(v) ? [...v] : v;
     }
+    return JSON.parse(JSON.stringify(rec)) as VideoSessionRecord;
+  }
+
+  async setRecordingDecision(
+    documentId: string,
+    sessionId: string,
+    recording: VideoSessionRecordingDecision,
+  ): Promise<VideoSessionRecord | null> {
+    const rec = this.readOrExpire(makeKey(documentId, sessionId));
+    if (!rec) return null;
+    rec.recording = { ...recording };
     return JSON.parse(JSON.stringify(rec)) as VideoSessionRecord;
   }
 
