@@ -1328,6 +1328,48 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
 
+  /video/sessions/{sessionId}/recording-state:
+    parameters:
+      - $ref: '#/components/parameters/SessionIdPath'
+    post:
+      tags: [video-sessions]
+      summary: Does the caller's call record now (the consent notice)
+      description: |
+        The session's recording decision as the client sees it, with
+        `pending: true` while it may still change mid-call (an interview
+        started before the candidate answered consent), and LVS's own
+        recording state folded in: `recording.enabled` is true whenever LVS
+        records. Reads only. POST with the lobby in the body so an
+        interview guest may read its own call; the lobby check applies.
+      operationId: getVideoSessionRecordingDecision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lobbyName]
+              properties:
+                lobbyName: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  isRecording: { type: boolean, nullable: true, description: LVS's state; null when it could not be read }
+                  recording:
+                    type: object
+                    nullable: true
+                    properties:
+                      enabled: { type: boolean }
+                      reason: { type: string }
+                      transcribe: { type: boolean }
+                      pending: { type: boolean }
+        '404':
+          description: Unknown session, or a lobby the caller may not use
   /video/sessions/{sessionId}/recording:
     parameters:
       - $ref: '#/components/parameters/SessionIdPath'

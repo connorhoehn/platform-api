@@ -280,16 +280,33 @@ export class VideoSessionRepository extends BaseRepository implements VideoSessi
     documentId: string,
     sessionId: string,
     recording: VideoSessionRecordingDecision,
+    expected: { decidedAt: number | null },
   ): Promise<VideoSessionRecord | null> {
-    const existing = await this.getSession(documentId, sessionId);
-    if (!existing) return null;
-    await this.updateItem({
-      Key: { documentId, sessionId },
-      UpdateExpression: 'SET #recording = :recording',
-      ExpressionAttributeNames: { '#recording': 'recording' },
-      ExpressionAttributeValues: { ':recording': recording },
-    });
-    return { ...existing, recording };
+    const names: Record<string, string> = { '#recording': 'recording', '#status': 'status' };
+    const values: Record<string, unknown> = { ':recording': recording, ':active': 'active' };
+    let held: string;
+    if (expected.decidedAt === null) {
+      names['#decidedAt'] = 'decidedAt';
+      held = '(attribute_not_exists(#recording) OR attribute_not_exists(#recording.#decidedAt))';
+    } else {
+      names['#decidedAt'] = 'decidedAt';
+      values[':held'] = expected.decidedAt;
+      held = '#recording.#decidedAt = :held';
+    }
+    try {
+      const after = await this.updateItem({
+        Key: { documentId, sessionId },
+        UpdateExpression: 'SET #recording = :recording',
+        ConditionExpression: `attribute_exists(sessionId) AND #status = :active AND ${held}`,
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: values,
+        ReturnValues: 'ALL_NEW',
+      });
+      return (after as VideoSessionRecord | undefined) ?? null;
+    } catch (error) {
+      if ((error as { name?: string }).name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
   }
 
   async findActiveByReviewDocument(documentId: string): Promise<VideoSessionRecord[]> {

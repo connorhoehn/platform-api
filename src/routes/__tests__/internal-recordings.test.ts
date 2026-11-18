@@ -8,7 +8,10 @@ jest.mock('../../lib/aws-clients', () => ({ docClient: {} }));
 
 import express from 'express';
 import { SERVICE_AUTH_HEADER, signEnvelope } from '@connorhoehn/service-runtime';
-import { createInternalRecordingsRouter, recordingEraseServices, type RecordingEraseStore } from '../internal-recordings';
+import { createInternalRecordingsRouter, recordingEraseServices, type InterviewDecisionDeps, type RecordingEraseStore } from '../internal-recordings';
+import { MemoryVideoSessionStore } from '../../repositories/MemoryVideoSessionStore';
+import type { VideoSessionRecord, VideoSessionRecordingDecision } from '../../repositories/VideoSessionStore';
+import type { LvsRecordingSwitch } from '../../recordings/interviewRecordingLive';
 
 const SECRET = 'erase-test-secret';
 const LOBBY = 'interviews:interview:iv-1';
@@ -117,25 +120,21 @@ describe('POST /internal/recordings/interview-decision', () => {
   beforeAll(() => { process.env.SERVICE_AUTH_SECRET = SECRET; delete process.env.RECORDING_ERASE_SERVICE_IDS; });
   afterAll(() => { if (prev === undefined) delete process.env.SERVICE_AUTH_SECRET; else process.env.SERVICE_AUTH_SECRET = prev; });
 
-  type Rec = { enabled: boolean; reason: string; transcribe?: boolean; canStartLater?: boolean };
-  function live(recording: Rec | null, lvsTakesIt = true) {
-    const row = recording && { documentId: LOBBY, sessionId: 's-1', channelArn: 'arn:iv', status: 'active' as const, startedBy: 'lead-1',
-      participants: [], startedAt: '2026-11-18T00:00:00Z', recording };
-    const switched: boolean[] = [];
-    const written: Rec[] = [];
-    return {
-      switched, written,
-      deps: {
-        sessions: {
-          findActiveByLobbyName: async (lobby: string) => (lobby === LOBBY ? row as never : null),
-          setRecordingDecision: async (_l: string, _s: string, next: Rec) => { written.push(next); return { ...row, recording: next } as never; },
-        },
-        setLvsRecording: async (_arn: string, enabled: boolean) => { switched.push(enabled); return lvsTakesIt; },
-      },
+  async function live(recording: VideoSessionRecordingDecision | null, lvsMode: 'ok' | 'stop-hangs' = 'ok') {
+    const sessions = new MemoryVideoSessionStore();
+    if (recording) {
+      await sessions.createSession({ documentId: LOBBY, sessionId: 's-1', channelArn: 'arn:iv', streamKey: '', status: 'active',
+        startedAt: '2026-11-18T00:00:00Z', startedBy: 'lead-1', participants: [], recording } as VideoSessionRecord);
+    }
+    const lvsState = { recording: false, puts: [] as boolean[] };
+    const lvs: LvsRecordingSwitch = {
+      async set(_arn, enabled) { lvsState.puts.push(enabled); if (enabled || lvsMode === 'ok') lvsState.recording = enabled; return true; },
+      async isRecording() { return lvsState.recording; },
     };
+    return { lvsState, sessions, deps: { sessions, lvs, sleep: async () => undefined } };
   }
 
-  async function push(deps: ReturnType<typeof live>['deps'], body: Record<string, unknown>, sign: 'aws-agentcore' | 'realtime-examples' | 'none' = 'aws-agentcore') {
+  async function push(deps: InterviewDecisionDeps, body: Record<string, unknown>, sign: 'aws-agentcore' | 'realtime-examples' | 'none' = 'aws-agentcore', path = 'interview-decision') {
     const app = express();
     app.use(express.json());
     app.use('/internal/recordings', createInternalRecordingsRouter(memoryStore(), deps));
@@ -144,51 +143,79 @@ describe('POST /internal/recordings/interview-decision', () => {
       const port = (server.address() as { port: number }).port;
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (sign !== 'none') headers[SERVICE_AUTH_HEADER] = signEnvelope(body, { secret: SECRET, serviceId: sign });
-      const res = await fetch(`http://127.0.0.1:${port}/internal/recordings/interview-decision`, { method: 'POST', headers, body: JSON.stringify(body) });
+      const res = await fetch(`http://127.0.0.1:${port}/internal/recordings/${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
       return { status: res.status, json: await res.json() as Record<string, unknown> };
     } finally {
       server.close();
     }
   }
 
-  const waiting: Rec = { enabled: false, transcribe: false, reason: 'interview-consent-missing', canStartLater: true };
-  const yes = { lobbyName: LOBBY, record: true, transcribe: true, reason: 'interview-consented' };
+  const waiting: VideoSessionRecordingDecision = { enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decidedAt: 1 };
+  const yes = { purpose: 'interview-decision', lobbyName: LOBBY, record: true, transcribe: true, reason: 'interview-consented' };
+  const no = { ...yes, record: false, transcribe: false, reason: 'interview-recording-declined' };
 
   it('the candidate answered yes from inside the call: recording switches on', async () => {
-    const w = live(waiting);
+    const w = await live(waiting);
     const res = await push(w.deps, yes);
     expect(res).toEqual({ status: 200, json: { applied: true, sessionId: 's-1', recording: { enabled: true, transcribe: false, reason: 'interview-consented' } } });
-    expect(w.switched).toEqual([true]);
+    expect(w.lvsState.recording).toBe(true);
   });
 
-  it('a no stops a call that records, and stamps why', async () => {
-    const w = live({ enabled: true, transcribe: false, reason: 'interview-consented', canStartLater: true });
-    const res = await push(w.deps, { lobbyName: LOBBY, record: false, transcribe: false, reason: 'interview-recording-declined' });
-    expect(w.switched).toEqual([false]);
+  it('yes then no: the no switches it off, confirmed', async () => {
+    const w = await live(waiting);
+    await push(w.deps, yes);
+    const res = await push(w.deps, no);
+    expect(res.status).toBe(200);
     expect(res.json.recording).toEqual({ enabled: false, transcribe: false, reason: 'interview-recording-declined' });
+    expect(w.lvsState).toMatchObject({ recording: false, puts: [true, false] });
   });
 
-  it('a yes never starts a call that was not made waiting (LVS not armed for it, or already declined)', async () => {
-    for (const rec of [{ enabled: false, reason: 'interview-consent-missing' }, { enabled: false, reason: 'interview-recording-declined', canStartLater: true }]) {
-      const w = live(rec);
-      await push(w.deps, yes);
-      expect(w.switched).toEqual([]);
-      expect(w.written).toEqual([]);
-    }
+  it('a stop LVS does not finish answers 503, and the BFF\'s retry stops it', async () => {
+    const w = await live({ ...waiting, enabled: true, reason: 'interview-consented' }, 'stop-hangs');
+    w.lvsState.recording = true;
+    expect((await push(w.deps, no)).status).toBe(503);
+    const fixed = await live({ ...waiting, enabled: true, reason: 'interview-consented' });
+    fixed.lvsState.recording = true;
+    expect((await push(fixed.deps, no)).status).toBe(200);
+    expect(fixed.lvsState.recording).toBe(false);
   });
 
   it('no live call: nothing to apply', async () => {
-    expect(await push(live(null).deps, yes)).toEqual({ status: 200, json: { applied: false } });
+    expect(await push((await live(null)).deps, yes)).toEqual({ status: 200, json: { applied: false } });
   });
 
-  it('refuses an unsigned call, another service, a non-interview lobby and a missing answer, switching nothing', async () => {
+  it('refuses an unsigned call, another service, a missing or wrong purpose, a non-interview lobby and a missing answer, switching nothing', async () => {
+    const { purpose: _p, ...noPurpose } = yes;
     for (const [body, sign, status] of [
       [yes, 'none', 401], [yes, 'realtime-examples', 401],
-      [{ ...yes, lobbyName: 'orgiq:initiative:p1' }, 'aws-agentcore', 400], [{ lobbyName: LOBBY }, 'aws-agentcore', 400],
+      [noPurpose, 'aws-agentcore', 400], [{ ...yes, purpose: 'recording-erase' }, 'aws-agentcore', 400],
+      [{ ...yes, lobbyName: 'orgiq:initiative:p1' }, 'aws-agentcore', 400], [{ purpose: 'interview-decision', lobbyName: LOBBY }, 'aws-agentcore', 400],
     ] as const) {
-      const w = live(waiting);
+      const w = await live(waiting);
       expect((await push(w.deps, body, sign)).status).toBe(status);
-      expect(w.switched).toEqual([]);
+      expect(w.lvsState.puts).toEqual([]);
+    }
+  });
+
+  it('a signed decision body does not replay against /erase, and an erase body does not replay here', async () => {
+    const store = memoryStore();
+    const app = express();
+    app.use(express.json());
+    app.use('/internal/recordings', createInternalRecordingsRouter(store, (await live(waiting)).deps));
+    const server = app.listen(0);
+    try {
+      const port = (server.address() as { port: number }).port;
+      const send = (path: string, body: Record<string, unknown>) => fetch(`http://127.0.0.1:${port}/internal/recordings/${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', [SERVICE_AUTH_HEADER]: signEnvelope(body, { secret: SECRET, serviceId: 'aws-agentcore' }) },
+        body: JSON.stringify(body) });
+      expect((await send('erase', yes)).status).toBe(400);
+      expect(store.recordings.filter((r) => r.lobbyName === LOBBY)).toHaveLength(2);
+      expect((await send('interview-decision', { lobbyName: LOBBY })).status).toBe(400);
+      // Erase keeps working for the BFF already deployed (no purpose) and with its own purpose.
+      expect((await send('erase', { lobbyName: LOBBY })).status).toBe(200);
+      expect((await send('erase', { purpose: 'recording-erase', lobbyName: LOBBY })).status).toBe(200);
+    } finally {
+      server.close();
     }
   });
 });

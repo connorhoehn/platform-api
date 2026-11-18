@@ -122,16 +122,20 @@ export function participantSupersedes(
 
 /**
  * Whether a call records and why (see recordings/recordingDecision.ts).
- * `canStartLater` marks an interview's call made before the BFF could say yes
- * (consent not yet answered): LVS holds a switched-off per-person recording
- * configuration for it, so the BFF's later yes can switch recording on
- * mid-call (recordings/interviewRecordingLive.ts). Absent everywhere else.
+ * An interview's call (recordings/interviewRecordingLive.ts) also carries:
+ *   switchable  LVS holds a real recording profile for it (`lvsProfile`),
+ *               on or off, so the BFF's later answer can switch recording
+ *               on or off mid-call. Absent on a call made with no profile.
+ *   decidedAt   when the BFF's answer this row holds arrived (ms); the newest
+ *               answer wins, and every mid-call write is conditional on it.
  */
 export interface VideoSessionRecordingDecision {
   enabled: boolean;
   reason: string;
   transcribe?: boolean;
-  canStartLater?: boolean;
+  switchable?: boolean;
+  lvsProfile?: 'dm' | 'hangout';
+  decidedAt?: number;
 }
 
 export interface VideoSessionRecord {
@@ -275,14 +279,17 @@ export interface VideoSessionStore {
     patch: DocumentCallFieldsPatch,
   ): Promise<VideoSessionRecord | null>;
   /**
-   * Replace the row's recording decision (an interview's call re-decided
-   * mid-call, recordings/interviewRecordingLive.ts). Returns the row as it is
-   * after the write, or null when the row does not exist.
+   * Replace an ACTIVE row's recording decision, only when the decision it
+   * holds is still the one the caller read: `expected.decidedAt` (null = the
+   * row's decision has no `decidedAt`). Returns the row after the write, or
+   * null when the row is missing, ended, or holds another decision now
+   * (recordings/interviewRecordingLive.ts re-reads and decides again).
    */
   setRecordingDecision(
     documentId: string,
     sessionId: string,
     recording: VideoSessionRecordingDecision,
+    expected: { decidedAt: number | null },
   ): Promise<VideoSessionRecord | null>;
   /**
    * Active document calls whose review list contains `documentId` — a call

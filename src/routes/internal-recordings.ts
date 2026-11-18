@@ -1,8 +1,11 @@
 // routes/internal-recordings.ts
 //
 // POST /internal/recordings/erase { lobbyName }
-// POST /internal/recordings/interview-decision { lobbyName, record, transcribe, reason }
+// POST /internal/recordings/interview-decision
+//   { purpose: 'interview-decision', lobbyName, record, transcribe, reason }
 //   (the BFF's recording answer changed during a live call; see the route)
+// Each body names its route in `purpose` (erase: 'recording-erase', or absent
+// for the BFF already deployed), so a signed body does not replay elsewhere.
 //
 // The OrgIQ BFF erases an interview's recordings: when the interview's media
 // period runs out, and when a candidate asks for their media to be deleted.
@@ -120,9 +123,19 @@ export const ddbRecordingEraseStore: RecordingEraseStore = {
 
 /** What POST /interview-decision reads and writes. */
 export interface InterviewDecisionDeps {
-  sessions: Pick<VideoSessionStore, 'findActiveByLobbyName' | 'setRecordingDecision'>;
-  setLvsRecording?: LiveDeps['setLvsRecording'];
+  sessions: Pick<VideoSessionStore, 'findActiveByLobbyName' | 'getSession' | 'setRecordingDecision'>;
+  lvs?: LiveDeps['lvs'];
+  sleep?: LiveDeps['sleep'];
 }
+
+/**
+ * Each signed body names the route it is for, so an envelope captured on one
+ * route does not replay on the other within its window (the envelope signs
+ * the body, not the path). `interview-decision` must carry its purpose;
+ * `erase` takes its own purpose or, for the BFF already deployed, none.
+ */
+export const INTERVIEW_DECISION_PURPOSE = 'interview-decision';
+export const RECORDING_ERASE_PURPOSE = 'recording-erase';
 
 export function createInternalRecordingsRouter(
   store: RecordingEraseStore = ddbRecordingEraseStore,
@@ -132,24 +145,31 @@ export function createInternalRecordingsRouter(
 
   // The BFF's answer changed while the interview's call may be live (the
   // candidate answered the consent questions from inside the call). Body is
-  // the BFF's own D2 answer for the lobby: { lobbyName, record, transcribe,
-  // reason }. Applied to the live call exactly as an asked answer would be
-  // (recordings/interviewRecordingLive.ts): a yes starts recording only on a
-  // call made while consent was open; a no stops one that records. No live
-  // call answers `{ applied: false }`.
+  // the BFF's own D2 answer for the lobby plus this route's purpose:
+  // { purpose: 'interview-decision', lobbyName, record, transcribe, reason }.
+  // Applied to the live call as an asked answer is
+  // (recordings/interviewRecordingLive.ts), newest answer winning: a yes
+  // switches recording on only on a call LVS holds a profile for; a no
+  // switches it off. 200 `{ applied, sessionId, recording }`; no live call is
+  // `{ applied: false }`; a switch LVS did not take (or a stop it did not
+  // confirm) is 503, and the BFF tries again.
   router.post('/interview-decision', async (req: Request, res: Response): Promise<void> => {
     if (!authenticated(req, res)) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body.purpose !== INTERVIEW_DECISION_PURPOSE) { res.status(400).json({ error: `purpose must be '${INTERVIEW_DECISION_PURPOSE}'` }); return; }
     const lobbyName = body.lobbyName;
     if (!interviewIdOfLobby(lobbyName)) { res.status(400).json({ error: 'lobbyName must be an interviews:interview:<id> lobby' }); return; }
     if (typeof body.record !== 'boolean') { res.status(400).json({ error: 'record must be a boolean' }); return; }
+    const decidedAt = Date.now();
     try {
       const row = await live.sessions.findActiveByLobbyName(lobbyName as string);
       if (!row) { res.status(200).json({ applied: false }); return; }
-      const recording = await applyInterviewDecision(row, decisionFromBffAnswer(body), {
-        store: live.sessions, ...(live.setLvsRecording ? { setLvsRecording: live.setLvsRecording } : {}),
+      const out = await applyInterviewDecision(lobbyName as string, row.sessionId, decisionFromBffAnswer(body), decidedAt, {
+        store: live.sessions, ...(live.lvs ? { lvs: live.lvs } : {}), ...(live.sleep ? { sleep: live.sleep } : {}),
       });
-      res.status(200).json({ applied: true, sessionId: row.sessionId, recording: decisionForClient(recording) ?? null });
+      const recording = decisionForClient(out.recording) ?? null;
+      if (!out.ok) { res.status(503).json({ error: 'recording not switched', sessionId: row.sessionId, recording }); return; }
+      res.status(200).json({ applied: true, sessionId: row.sessionId, recording });
     } catch (err) {
       log.error({ reason: err instanceof Error ? err.message : String(err) }, '[internal-recordings] interview decision not applied');
       res.status(500).json({ error: 'decision not applied' });
@@ -158,6 +178,8 @@ export function createInternalRecordingsRouter(
 
   router.post('/erase', async (req: Request, res: Response): Promise<void> => {
     if (!authenticated(req, res)) return;
+    const purpose = (req.body as { purpose?: unknown } | undefined)?.purpose;
+    if (purpose !== undefined && purpose !== RECORDING_ERASE_PURPOSE) { res.status(400).json({ error: `purpose must be '${RECORDING_ERASE_PURPOSE}' or absent` }); return; }
     const lobbyName = (req.body as { lobbyName?: unknown } | undefined)?.lobbyName;
     const interviewId = interviewIdOfLobby(lobbyName);
     if (!interviewId) { res.status(400).json({ error: 'lobbyName must be an interviews:interview:<id> lobby' }); return; }

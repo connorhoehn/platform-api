@@ -201,9 +201,11 @@ export class MemoryVideoSessionStore implements VideoSessionStore {
     documentId: string,
     sessionId: string,
     recording: VideoSessionRecordingDecision,
+    expected: { decidedAt: number | null },
   ): Promise<VideoSessionRecord | null> {
     const rec = this.readOrExpire(makeKey(documentId, sessionId));
-    if (!rec) return null;
+    if (!rec || rec.status !== 'active') return null;
+    if ((rec.recording?.decidedAt ?? null) !== expected.decidedAt) return null;
     rec.recording = { ...recording };
     return JSON.parse(JSON.stringify(rec)) as VideoSessionRecord;
   }

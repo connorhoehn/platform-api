@@ -145,6 +145,7 @@ export const ACCESS_ALLOWLIST: Record<string, string> = {
     'POST /api/video/sessions/:sessionId/refresh-token',
     'GET /api/video/sessions/document/:documentId',
     'GET /api/video/sessions/:sessionId/recording',
+    'POST /api/video/sessions/:sessionId/recording-state',
     'GET /api/video/sessions/by-lobby/:lobbyName',
     'GET /api/video/sessions/:sessionId',
     'PATCH /api/video/sessions/:sessionId',

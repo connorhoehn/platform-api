@@ -162,7 +162,11 @@ describe('guest scope: the walk', () => {
   }, 120_000);
 
   it('recordings, playback, share links, captions and transcripts are among the refused routes', async () => {
-    const media = behind.filter((r) => /recording|caption|transcript|share|playback/i.test(r.path));
+    // The one exception is the guest's own call's recording STATE (is it
+    // recording now, for the consent notice): it reads no recording and is
+    // open only for the guest's own lobby, checked like the other open routes.
+    const media = behind.filter((r) => /recording|caption|transcript|share|playback/i.test(r.path)
+      && !(r.method === 'POST' && r.path === '/api/video/sessions/:sessionId/recording-state'));
     expect(media.length).toBeGreaterThan(5);
     for (const r of media) {
       expect([r.method, r.path, openKey(r.method, r.path)]).toEqual([r.method, r.path, false]);
@@ -196,6 +200,7 @@ describe('guest scope: the open video-session routes', () => {
       join: { lobbyName: own, documentId: own, displayName: 'Candidate', clientId: 'c-1' },
       'call-binding': { lobbyName: own, callId: 'call-1', participantId: 'p-1', clientId: 'c-1' },
       'refresh-token': { lobbyName: own, participantId: 'p-1' },
+      'recording-state': { lobbyName: own },
     };
     for (const r of open) {
       const body = sent[r.url.split('/').pop() === 'sessions' ? '/api/video/sessions' : r.url.split('/').pop()!];
@@ -206,8 +211,8 @@ describe('guest scope: the open video-session routes', () => {
   });
 
   it('its own lobby also named as documentId (the call hooks\' back-compat alias) reaches the route', async () => {
-    // call-binding takes no documentId (the route's own allowlist refuses it too).
-    for (const r of open.filter((x) => !x.url.endsWith('/call-binding'))) {
+    // call-binding and recording-state take no documentId.
+    for (const r of open.filter((x) => !x.url.endsWith('/call-binding') && !x.url.endsWith('/recording-state'))) {
       const res = await call(r.method, r.url, mint(), { lobbyName: guestLobbyName(OWN), documentId: guestLobbyName(OWN) });
       expect([r.url, refusedByGuestGate(res)]).toEqual([r.url, false]);
     }

@@ -83,6 +83,9 @@ export const GUEST_OPEN_ROUTES: ReadonlyArray<{ method: 'POST'; path: string; pa
     bodyKeys: new Set(['lobbyName', 'callId', 'participantId', 'clientId']) },
   { method: 'POST', path: '/api/video/sessions/:sessionId/refresh-token', pattern: /^\/api\/video\/sessions\/[^/]+\/refresh-token\/?$/,
     bodyKeys: new Set(['lobbyName', 'documentId', 'participantId']) },
+  // Read only: does the guest's own call record now (the consent notice).
+  { method: 'POST', path: '/api/video/sessions/:sessionId/recording-state', pattern: /^\/api\/video\/sessions\/[^/]+\/recording-state\/?$/,
+    bodyKeys: new Set(['lobbyName']) },
 ];
 
 export interface GuestScopeRequest {

@@ -39,10 +39,9 @@ import {
   interviewRecordingConfiguration,
   INTERVIEW_DECISION_UNKNOWN,
   isInterviewRecordingLobby,
-  isOpenInterviewDecision,
   type InterviewRecordingDecision,
 } from '../recordings/interviewRecording';
-import { applyInterviewDecision, awaitsInterviewDecision, decisionForClient } from '../recordings/interviewRecordingLive';
+import { applyInterviewDecision, decisionForClient, freshInterviewRecording, httpLvsRecording, reaskOnJoin } from '../recordings/interviewRecordingLive';
 import { isGuestClaims } from '../lib/guestToken';
 import { VideoSessionRecord } from '../repositories/VideoSessionRepository';
 import {
@@ -455,6 +454,8 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
       : guestCaller
       ? { enabled: false, transcribe: false, reason: 'interview-refused' }
       : await askInterviewRecordingDecision(bearerOf(req.headers), lobbyName);
+    // When that answer arrived: the newest answer wins a live call's row.
+    const interviewDecidedAt = Date.now();
     const recordingDecision: { enabled: boolean; reason: string; transcribe?: boolean } = interviewDecision
       ? interviewDecision
       : hangout
@@ -601,16 +602,19 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
         }
         // The row that made the LVS session holds the decision that governs
         // it; a later joiner's own request did not change what LVS is doing —
-        // except an interview's call still waiting on the candidate's consent,
-        // whose decision is asked again now with this joiner's own bearer (the
-        // candidate joins right after answering) and applied mid-call by the
-        // BFF's yes alone (recordings/interviewRecordingLive.ts).
+        // except an interview's call LVS can switch, whose decision is asked
+        // again now with this joiner's own bearer (the candidate joins right
+        // after answering) and applied mid-call, newest answer winning
+        // (recordings/interviewRecordingLive.ts). A guest was not asked above.
         let decided = existing.recording;
-        if (awaitsInterviewDecision(existing)) {
+        if (reaskOnJoin(existing)) {
           const fresh = guestCaller || !interviewDecision
             ? await askInterviewRecordingDecision(bearerOf(req.headers), lobbyName)
             : interviewDecision;
-          decided = await applyInterviewDecision(existing, fresh, { store: videoSessionRepo });
+          const at = guestCaller || !interviewDecision ? Date.now() : interviewDecidedAt;
+          const applied = await applyInterviewDecision(lobbyName, existing.sessionId, fresh, at, { store: videoSessionRepo });
+          if (!applied.ok) log.error({ sessionId: existing.sessionId }, '[videoSessions] interview recording switch not confirmed on join');
+          decided = applied.recording ?? existing.recording;
         }
         res.status(200).json({ sessionId: existing.sessionId, reused: true, recording: decisionForClient(decided) ?? recordingDecision, ...callFieldsOut(row) });
         return;
@@ -629,13 +633,13 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
     // keeps the configuration it was made with and does not report it, so the
     // BFF's answer just asked is not what LVS is running. Stamp "unknown"
     // instead of a fresh decision, which also keeps captions off.
-    // A fresh interview call whose no may still turn to yes was made with LVS's
-    // recording armed but off (interviewRecordingConfiguration); the stamp says
-    // so, and only such a row is ever switched on mid-call.
+    // A fresh interview call is stamped with when its answer arrived and, when
+    // LVS was given a real profile (a yes, or a no that may still turn to yes:
+    // interviewRecordingConfiguration), as switchable mid-call.
     const rowDecision: VideoSessionRecordingDecision = interviewDecision && reused
       ? { ...INTERVIEW_DECISION_UNKNOWN }
-      : interviewDecision && isOpenInterviewDecision(interviewDecision.reason)
-      ? { ...interviewDecision, canStartLater: true }
+      : interviewDecision
+      ? freshInterviewRecording(interviewDecision, interviewDecidedAt)
       : recordingDecision;
     if (interviewDecision && reused) {
       log.warn({ lobbyName, channelArn }, '[videoSessions] interview call reused by LVS with no row — decision unknown, not re-decided');
@@ -1372,23 +1376,44 @@ videoSessionsRouter.get('/sessions/:sessionId/recording', requireAuth, asyncHand
       // 404 from LVS means RecordingManager has nothing for this arn —
       // treat as "not recording" rather than propagating the upstream 404.
       if (upstream.status === 404) {
-        const decision = decisionForClient(session.recording);
-        res.status(200).json({ isRecording: false, ...(decision ? { decision } : {}) });
+        res.status(200).json({ isRecording: false });
         return;
       }
       throw new AppError(upstream.status, `LVS recording-state upstream ${upstream.status}`);
     }
 
     const body = await upstream.json() as { isRecording: boolean; recordingId?: string; startedAt?: string };
-    // The row's decision beside LVS's state: a call chrome that was told
-    // `pending` looks here again until it is not.
-    const decision = decisionForClient(session.recording);
-    res.status(200).json({ ...body, ...(decision ? { decision } : {}) });
+    res.status(200).json(body);
   } catch (err) {
     if (err instanceof AppError) throw err;
     log.error({ err }, '[videoSessions] GET /sessions/:sessionId/recording error');
     throw new AppError(500, 'Failed to fetch recording state');
   }
+}));
+
+// POST /api/video/sessions/:sessionId/recording-state  Body { lobbyName }
+//
+// The call hook's one look at "does my call record now": the session's
+// recording decision as the client sees it (`pending` while it may still
+// change mid-call, recordings/interviewRecordingLive.ts), with LVS's own
+// state folded in, so the consent notice shows whenever LVS records, even
+// behind a row that says off (a stop LVS has not finished). POST with the
+// lobby in the body so an interview guest may read its own call through the
+// guest gate (lib/guestToken.ts); the lobby check runs as on every route.
+// Reads only: it asks nobody and switches nothing.
+videoSessionsRouter.post('/sessions/:sessionId/recording-state', requireAuth, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { sessionId } = req.params;
+  const lobbyName = resolveLobbyName((req.body ?? {}) as Record<string, unknown>);
+  if (!lobbyName) throw new ValidationError('lobbyName is required in request body');
+  await lobbyAccess().assertLobbyAccess(req, lobbyName);
+  const session = await videoSessionRepo.getSession(lobbyName, sessionId);
+  if (!session) throw new NotFoundError('Session not found');
+  const lvsRecording = session.status === 'active' ? await httpLvsRecording.isRecording(session.channelArn) : false;
+  const decision = decisionForClient(session.recording);
+  const recording = decision
+    ? { ...decision, ...(lvsRecording === true ? { enabled: true } : {}) }
+    : lvsRecording === true ? { enabled: true, reason: 'recording' } : null;
+  res.status(200).json({ isRecording: lvsRecording, recording });
 }));
 
 // GET /api/video/sessions/:sessionId — get a single session record
