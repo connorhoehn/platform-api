@@ -37,6 +37,7 @@ import {
   askInterviewRecordingDecision,
   bearerOf,
   interviewRecordingConfiguration,
+  INTERVIEW_DECISION_UNKNOWN,
   isInterviewRecordingLobby,
   type InterviewRecordingDecision,
 } from '../recordings/interviewRecording';
@@ -610,6 +611,15 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
       throw new NotFoundError('Session not found');
     }
 
+    // An interview's call that LVS reused without a row here (O-087): LVS
+    // keeps the configuration it was made with and does not report it, so the
+    // BFF's answer just asked is not what LVS is running. Stamp "unknown"
+    // instead of a fresh decision, which also keeps captions off.
+    const rowDecision = interviewDecision && reused ? { ...INTERVIEW_DECISION_UNKNOWN } : recordingDecision;
+    if (rowDecision !== recordingDecision) {
+      log.warn({ lobbyName, channelArn }, '[videoSessions] interview call reused by LVS with no row — decision unknown, not re-decided');
+    }
+
     // Either fresh create or reused-by-LVS-but-not-in-DDB. Write a fresh
     // DDB row. LVS doesn't return a streamKey on /api/sessions — past-calls
     // UI doesn't need it, and the reap path uses the user's Cognito JWT
@@ -627,7 +637,7 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
       startedBy: userId,
       ...(organizationId ? { orgId: organizationId } : {}),
       participants: [],
-      recording: recordingDecision,
+      recording: rowDecision,
       ...(hangout ? { hangout } : {}),
       ...(callFields
         ? Object.fromEntries(Object.entries(callFields).filter(([, v]) => v !== undefined))
@@ -641,7 +651,7 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
           source: 'meeting', organizationId, subject: userId,
         });
       }
-      log.info({ sessionId, lobbyName, channelArn, reused, recording: recordingDecision }, '[videoSessions] DDB row written');
+      log.info({ sessionId, lobbyName, channelArn, reused, recording: rowDecision }, '[videoSessions] DDB row written');
 
       // Close out this lobby's PREVIOUS active rows, which are now provably
       // stale: LVS has just named the channel that is current, so any row
@@ -685,7 +695,7 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
       log.warn({ err: idxErr, channelArn }, '[videoSessions] arn-index write failed');
     }
 
-    res.status(reused ? 200 : 201).json({ sessionId, reused, recording: recordingDecision, ...callFieldsOut() });
+    res.status(reused ? 200 : 201).json({ sessionId, reused, recording: rowDecision, ...callFieldsOut() });
   } catch (err) {
     if (err instanceof AppError) throw err;
     log.error({ err }, '[videoSessions] POST /sessions error');

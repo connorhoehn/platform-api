@@ -190,6 +190,34 @@ describe('an interview\'s call: the decision waits for the BFF', () => {
   });
 });
 
+describe('LVS reused a call that has no session row (O-087)', () => {
+  // LVS keeps the configuration the call was made with; it reports no
+  // configuration on a reuse, so this service cannot know it. A fresh BFF
+  // answer stamped on the new row would claim a decision LVS is not running
+  // (and turn captions on for a call that never decided the transcript).
+  it.each([
+    ['the BFF now says yes', () => json(200, { record: true, transcribe: true, reason: 'interview-consented' })],
+    ['the BFF now says no', () => json(200, { record: false, transcribe: false, reason: 'interview-recording-declined' })],
+    ['the BFF refuses the asker', () => json(403, { record: false, transcribe: false })],
+  ])('writes no fresh decision when %s: the row says the decision is unknown here, captions stay off', async (_label, answer) => {
+    mockFindActiveByLobbyName.mockResolvedValue(null);
+    world(async () => answer(), () => lvsCreated('arn:running', true));
+    const res = await call('POST', '/api/video/sessions', { lobbyName: LOBBY, findOrCreate: true }, { sub: 'panel-2', orgId: 'interviews' });
+    expect(res.statusCode).toBe(200);
+    const unknown = { enabled: false, transcribe: false, reason: 'interview-decision-unknown' };
+    expect(res.body.recording).toEqual(unknown);
+    expect(mockCreateSession).toHaveBeenCalledTimes(1);
+    expect(mockCreateSession.mock.calls[0][0]).toMatchObject({ channelArn: 'arn:running', recording: unknown });
+  });
+
+  it('a fresh call (LVS made it now) still takes the BFF\'s decision', async () => {
+    mockFindActiveByLobbyName.mockResolvedValue(null);
+    world(async () => json(200, { record: true, transcribe: true, reason: 'interview-consented' }), () => lvsCreated('arn:new', false));
+    const res = await call('POST', '/api/video/sessions', { lobbyName: LOBBY, findOrCreate: true }, { sub: 'lead-1', orgId: 'interviews' });
+    expect(res.body.recording).toEqual({ enabled: true, transcribe: true, reason: 'interview-consented' });
+  });
+});
+
 describe('a guest starts nothing', () => {
   it('cannot make the call: no live session means not found, and nothing is asked or written', async () => {
     world(null);

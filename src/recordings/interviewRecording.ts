@@ -62,6 +62,11 @@ export function interviewIdOfLobby(lobbyName: unknown): string {
  *   interview-authority-unavailable the BFF could not be asked or answered
  *                                   anything else (unset URL, 401, 404, 5xx,
  *                                   timeout, malformed body)
+ *   interview-decision-unknown      LVS reused a call that had no session row
+ *                                   here: LVS keeps the configuration the call
+ *                                   was made with and does not report it, so
+ *                                   no decision (and no transcript, so no
+ *                                   captions) is claimed for it
  */
 export type InterviewRecordingReason =
   | 'interview-consented'
@@ -70,11 +75,12 @@ export type InterviewRecordingReason =
   | 'interview-not-open'
   | 'interview-not-consented'
   | 'interview-refused'
-  | 'interview-authority-unavailable';
+  | 'interview-authority-unavailable'
+  | 'interview-decision-unknown';
 
 export const INTERVIEW_RECORDING_REASONS: ReadonlySet<string> = new Set<InterviewRecordingReason>([
   'interview-consented', 'interview-recording-declined', 'interview-consent-missing', 'interview-not-open',
-  'interview-not-consented', 'interview-refused', 'interview-authority-unavailable',
+  'interview-not-consented', 'interview-refused', 'interview-authority-unavailable', 'interview-decision-unknown',
 ]);
 
 /** The reasons the BFF itself may send in a 200 (contract D2). */
@@ -92,6 +98,16 @@ export interface InterviewRecordingDecision {
   transcribe: boolean;
   reason: InterviewRecordingReason;
 }
+
+/**
+ * The row's decision when LVS reports it reused an interview's call that has
+ * no session row here (the row was lost, or never written). Whatever the BFF
+ * answers now is not what LVS is running, so nothing is claimed, and captions
+ * (which need `transcribe === true`) stay off.
+ */
+export const INTERVIEW_DECISION_UNKNOWN: InterviewRecordingDecision = Object.freeze({
+  enabled: false, transcribe: false, reason: 'interview-decision-unknown',
+}) as InterviewRecordingDecision;
 
 /** A sibling of the lobby authority's URL: `…/lobby-access` → `…/<route>`. '' when it cannot be derived. */
 export function lobbyAuthoritySiblingUrl(route: 'recording-decision' | 'recording-access', lobbyUrl = lobbyAuthorityUrl()): string {
