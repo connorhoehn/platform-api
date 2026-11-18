@@ -64,15 +64,25 @@ export function guestInterviewId(claims: Record<string, unknown>): string {
 
 /**
  * The routes a guest may reach, exactly: POST only, under /api/video, each
- * with `body.lobbyName` naming the guest's own lobby. `end` is NOT here: its
+ * with `body.lobbyName` naming the guest's own lobby (and `body.documentId`,
+ * when present, naming that same lobby), and no body key outside the route's
+ * `bodyKeys`. `end` is NOT here: its
  * starter clause would let a guest who opened the call clear someone else's
  * entry, and the gateway's leave report reaps a guest who closes the tab.
  */
-export const GUEST_OPEN_ROUTES: ReadonlyArray<{ method: 'POST'; path: string; pattern: RegExp }> = [
-  { method: 'POST', path: '/api/video/sessions', pattern: /^\/api\/video\/sessions\/?$/ },
-  { method: 'POST', path: '/api/video/sessions/:sessionId/join', pattern: /^\/api\/video\/sessions\/[^/]+\/join\/?$/ },
-  { method: 'POST', path: '/api/video/sessions/:sessionId/call-binding', pattern: /^\/api\/video\/sessions\/[^/]+\/call-binding\/?$/ },
-  { method: 'POST', path: '/api/video/sessions/:sessionId/refresh-token', pattern: /^\/api\/video\/sessions\/[^/]+\/refresh-token\/?$/ },
+export const GUEST_OPEN_ROUTES: ReadonlyArray<{ method: 'POST'; path: string; pattern: RegExp; bodyKeys: ReadonlySet<string> }> = [
+  // What the call hook sends (realtime-modules useConversationCall), and nothing
+  // more: any other key (`metadata`, a document review's `kind`/`documentIds`,
+  // `role`, a field added later) is refused. `recordingConfiguration` is
+  // ignored for an interview's lobby (recordings/interviewRecording.ts).
+  { method: 'POST', path: '/api/video/sessions', pattern: /^\/api\/video\/sessions\/?$/,
+    bodyKeys: new Set(['lobbyName', 'documentId', 'displayName', 'findOrCreate', 'recordingConfiguration']) },
+  { method: 'POST', path: '/api/video/sessions/:sessionId/join', pattern: /^\/api\/video\/sessions\/[^/]+\/join\/?$/,
+    bodyKeys: new Set(['lobbyName', 'documentId', 'displayName', 'clientId']) },
+  { method: 'POST', path: '/api/video/sessions/:sessionId/call-binding', pattern: /^\/api\/video\/sessions\/[^/]+\/call-binding\/?$/,
+    bodyKeys: new Set(['lobbyName', 'callId', 'participantId', 'clientId']) },
+  { method: 'POST', path: '/api/video/sessions/:sessionId/refresh-token', pattern: /^\/api\/video\/sessions\/[^/]+\/refresh-token\/?$/,
+    bodyKeys: new Set(['lobbyName', 'documentId', 'participantId']) },
 ];
 
 export interface GuestScopeRequest {
@@ -93,10 +103,18 @@ export function guestMayReach(req: GuestScopeRequest): boolean {
   if (!guest.interviewId) return false;
   const path = (req.originalUrl ?? req.url ?? '').split('?')[0];
   const method = req.method.toUpperCase();
-  if (!GUEST_OPEN_ROUTES.some((r) => r.method === method && r.pattern.test(path))) return false;
+  const route = GUEST_OPEN_ROUTES.find((r) => r.method === method && r.pattern.test(path));
+  if (!route) return false;
   const body = req.body as { lobbyName?: unknown; documentId?: unknown } | undefined;
-  // The video routes read `lobbyName ?? documentId`: the guest must name the
-  // lobby itself, and nothing else beside it.
-  if (!body || typeof body !== 'object' || body.documentId !== undefined) return false;
-  return body.lobbyName === guestLobbyName(guest.interviewId);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  // An allowlist of body keys per route, as call-binding checks its own.
+  if (Object.keys(body).some((key) => !route.bodyKeys.has(key))) return false;
+  const own = guestLobbyName(guest.interviewId);
+  // The video routes read `lobbyName ?? documentId`. The guest must name its
+  // lobby as `lobbyName`; `documentId` (the call hooks still send it as a
+  // back-compat alias of the lobby) is allowed only as that same string, so
+  // every lobby-naming field names the one lobby and nothing else.
+  if (body.lobbyName !== own) return false;
+  if (body.documentId !== undefined && body.documentId !== own) return false;
+  return true;
 }

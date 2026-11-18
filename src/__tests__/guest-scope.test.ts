@@ -189,6 +189,30 @@ describe('guest scope: the open video-session routes', () => {
     }
   });
 
+  it('each open route takes exactly the keys the call hook sends', async () => {
+    const own = guestLobbyName(OWN);
+    const sent: Record<string, Record<string, unknown>> = {
+      '/api/video/sessions': { lobbyName: own, documentId: own, displayName: 'Candidate', findOrCreate: true, recordingConfiguration: { enabled: false } },
+      join: { lobbyName: own, documentId: own, displayName: 'Candidate', clientId: 'c-1' },
+      'call-binding': { lobbyName: own, callId: 'call-1', participantId: 'p-1', clientId: 'c-1' },
+      'refresh-token': { lobbyName: own, participantId: 'p-1' },
+    };
+    for (const r of open) {
+      const body = sent[r.url.split('/').pop() === 'sessions' ? '/api/video/sessions' : r.url.split('/').pop()!];
+      expect([r.url, refusedByGuestGate(await call(r.method, r.url, mint(), body))]).toEqual([r.url, false]);
+      // One key the route does not take, beside an otherwise good body, is refused.
+      expect([r.url, refusedByGuestGate(await call(r.method, r.url, mint(), { ...body, metadata: {} }))]).toEqual([r.url, true]);
+    }
+  });
+
+  it('its own lobby also named as documentId (the call hooks\' back-compat alias) reaches the route', async () => {
+    // call-binding takes no documentId (the route's own allowlist refuses it too).
+    for (const r of open.filter((x) => !x.url.endsWith('/call-binding'))) {
+      const res = await call(r.method, r.url, mint(), { lobbyName: guestLobbyName(OWN), documentId: guestLobbyName(OWN) });
+      expect([r.url, refusedByGuestGate(res)]).toEqual([r.url, false]);
+    }
+  });
+
   it.each([
     ['another interview\'s lobby', { lobbyName: guestLobbyName('iv-other') }],
     ['a non-interviews lobby', { lobbyName: 'orgiq:initiative:p-1' }],
@@ -196,6 +220,14 @@ describe('guest scope: the open video-session routes', () => {
     ['a DM lobby', { lobbyName: 'interviews:dm:guest:inv-1:u-vera' }],
     ['its own lobby named as documentId', { documentId: guestLobbyName(OWN) }],
     ['its own lobby plus a documentId', { lobbyName: guestLobbyName(OWN), documentId: 'doc-1' }],
+    ['its own lobby plus another interview\'s lobby as documentId', { lobbyName: guestLobbyName(OWN), documentId: guestLobbyName('iv-other') }],
+    ['another lobby with its own lobby as documentId', { lobbyName: 'orgiq:initiative:p-1', documentId: guestLobbyName(OWN) }],
+    ['its own lobby as a document review', { lobbyName: guestLobbyName(OWN), kind: 'document-review' }],
+    ['its own lobby naming documents', { lobbyName: guestLobbyName(OWN), documentIds: ['doc-1'] }],
+    ['its own lobby with metadata', { lobbyName: guestLobbyName(OWN), metadata: { any: 'thing' } }],
+    ['its own lobby with a role', { lobbyName: guestLobbyName(OWN), role: 'host' }],
+    ['its own lobby with an unknown field', { lobbyName: guestLobbyName(OWN), somethingNew: true }],
+    ['an array body', [guestLobbyName(OWN)]],
     ['no body', undefined],
   ])('%s is refused by the gate', async (_label, body) => {
     for (const r of open) expect([r.url, refusedByGuestGate(await call(r.method, r.url, mint(), body))]).toEqual([r.url, true]);
