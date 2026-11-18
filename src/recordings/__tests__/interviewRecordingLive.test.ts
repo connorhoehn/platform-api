@@ -237,14 +237,28 @@ describe('the BFF owns the order', () => {
     expect(w.s.puts).not.toContain(true);
   });
 
-  it('versionless answers: a yes starts a waiting call, a decline beats it at the same version 0, a stale open no does not undo the yes', async () => {
+  it('versionless answers: a yes starts a waiting call, and a decline beats it at the same version 0', async () => {
     const w = await world(waiting());
     await w.apply(yes());
     expect(w.s.recording).toBe(true);
-    await w.apply(missing());
-    expect(w.s.recording).toBe(true);
     await w.apply(no());
     expect(w.s.recording).toBe(false);
+  });
+
+  it('at an equal version an open no (a notice bump: consent missing again) stops a yes, and the call waits again', async () => {
+    const w = await world(waiting());
+    await w.apply(yes(3));
+    expect(w.s.recording).toBe(true);
+    await w.apply(missing(3));
+    expect(w.s.recording).toBe(false);
+    expect(decisionForClient(await w.held())).toMatchObject({ enabled: false, pending: true });
+  });
+
+  it('a no that loses every write race is not ok (the BFF retries); a yes that does is left to the winners', async () => {
+    const w = await world(recordingRow());
+    w.store.setRecordingDecision = async () => null; // another write always lands first
+    expect((await w.apply(no(2))).ok).toBe(false);
+    expect((await w.apply(yes(2))).ok).toBe(true);
   });
 
   it('a row write that throws is not ok and switches nothing', async () => {

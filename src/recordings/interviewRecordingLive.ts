@@ -23,8 +23,9 @@
 // Applying an answer (`applyInterviewDecision`):
 //   - The BFF owns the order. Each answer carries its `decisionVersion` (an
 //     answer without one is version 0) and the row keeps the version it
-//     holds: an older answer is dropped; at an equal version a decline (a
-//     final no) beats anything and a still-open no never undoes a yes. Every
+//     holds: an older answer is dropped; at an equal version any no beats a
+//     yes, and a yes never undoes a decline. A no that loses every write race
+//     is reported not ok, so the BFF retries it. Every
 //     write is conditional on the row's write revision (`rev`), so a lost
 //     race re-reads and decides again.
 //   - Only the BFF's own 200 answers act; a refusal or an unreachable BFF
@@ -201,12 +202,11 @@ export async function applyInterviewDecision(
       const rev = held?.rev ?? null;
       const nextRev = (held?.rev ?? 0) + 1;
       const finalNo = !decision.enabled && FINAL_NO.has(decision.reason);
-      // The BFF's order: older answers lose; at an equal version a decline
-      // beats anything, and a still-open no never undoes a yes.
+      // The BFF's order: older answers lose; at an equal version any no beats
+      // a yes (a notice bump can answer "consent missing" at the same version,
+      // and that must stop recording), and a yes never undoes a decline.
       if (version < heldVersion) return { recording: held, ok: true };
-      if (version === heldVersion && !finalNo && (decision.enabled ? FINAL_NO.has(held?.reason ?? '') : held?.enabled === true)) {
-        return { recording: held, ok: true };
-      }
+      if (version === heldVersion && decision.enabled && FINAL_NO.has(held?.reason ?? '')) return { recording: held, ok: true };
       const switchable = held?.switchable === true;
 
       if (decision.enabled) {
@@ -259,8 +259,10 @@ export async function applyInterviewDecision(
       const unconfirmed = { ...next, stopUnconfirmed: true, rev: nextRev + 1 };
       return { recording: (await write(unconfirmed, nextRev)) ? unconfirmed : next, ok: false };
     }
+    // Other writes kept winning the row. A yes leaves it to them; a no is not
+    // known to have applied, so it answers not ok and the BFF retries it.
     const now = await deps.store.getSession(lobbyName, sessionId);
-    return { recording: now?.recording, ok: true }; // newer writes kept winning the row: they decide
+    return { recording: now?.recording, ok: decision.enabled };
   } catch (err) {
     log.warn({ sessionId, reason: err instanceof Error ? err.name : 'error' }, 'interview decision not applied');
     return { recording: undefined, ok: false };
