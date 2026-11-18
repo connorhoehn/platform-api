@@ -64,7 +64,8 @@ export function guestInterviewId(claims: Record<string, unknown>): string {
 
 /**
  * The routes a guest may reach, exactly: POST only, under /api/video, each
- * with `body.lobbyName` naming the guest's own lobby. `end` is NOT here: its
+ * with `body.lobbyName` naming the guest's own lobby (and `body.documentId`,
+ * when present, naming that same lobby). `end` is NOT here: its
  * starter clause would let a guest who opened the call clear someone else's
  * entry, and the gateway's leave report reaps a guest who closes the tab.
  */
@@ -94,9 +95,17 @@ export function guestMayReach(req: GuestScopeRequest): boolean {
   const path = (req.originalUrl ?? req.url ?? '').split('?')[0];
   const method = req.method.toUpperCase();
   if (!GUEST_OPEN_ROUTES.some((r) => r.method === method && r.pattern.test(path))) return false;
-  const body = req.body as { lobbyName?: unknown; documentId?: unknown } | undefined;
-  // The video routes read `lobbyName ?? documentId`: the guest must name the
-  // lobby itself, and nothing else beside it.
-  if (!body || typeof body !== 'object' || body.documentId !== undefined) return false;
-  return body.lobbyName === guestLobbyName(guest.interviewId);
+  const body = req.body as { lobbyName?: unknown; documentId?: unknown; kind?: unknown; documentIds?: unknown } | undefined;
+  if (!body || typeof body !== 'object') return false;
+  const own = guestLobbyName(guest.interviewId);
+  // The video routes read `lobbyName ?? documentId`. The guest must name its
+  // lobby as `lobbyName`; `documentId` (the call hooks still send it as a
+  // back-compat alias of the lobby) is allowed only as that same string, so
+  // every lobby-naming field names the one lobby and nothing else.
+  if (body.lobbyName !== own) return false;
+  if (body.documentId !== undefined && body.documentId !== own) return false;
+  // A document review's fields name documents (POST /sessions adopts them onto
+  // a call row that has none). A guest's call is never a document review.
+  if (body.kind !== undefined || body.documentIds !== undefined) return false;
+  return true;
 }

@@ -162,6 +162,16 @@ describe('once admitted', () => {
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
+  it('the call hook\'s own create and join bodies (documentId as the lobby\'s alias) find and join the panel\'s call', async () => {
+    admitted = true;
+    const res = await call('/api/video/sessions', { lobbyName: OWN, documentId: OWN, displayName: 'Candidate', findOrCreate: true });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toMatchObject({ sessionId: 's-1', reused: true });
+    expect(mockCreateSession).not.toHaveBeenCalled();
+    await call('/api/video/sessions/s-1/join', { lobbyName: OWN, documentId: OWN, displayName: 'Candidate' });
+    expect(mockGetSession).toHaveBeenCalledWith(OWN, 's-1');
+  });
+
   it.each(ROUTES.slice(1))('%s goes past the lobby check to the session itself', async (_label, url, body) => {
     admitted = true;
     await call(url, body(OWN));

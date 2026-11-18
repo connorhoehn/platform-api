@@ -189,6 +189,13 @@ describe('guest scope: the open video-session routes', () => {
     }
   });
 
+  it('its own lobby also named as documentId (the call hooks\' back-compat alias) reaches the route', async () => {
+    for (const r of open) {
+      const res = await call(r.method, r.url, mint(), { lobbyName: guestLobbyName(OWN), documentId: guestLobbyName(OWN), displayName: 'Candidate', findOrCreate: true });
+      expect([r.url, refusedByGuestGate(res)]).toEqual([r.url, false]);
+    }
+  });
+
   it.each([
     ['another interview\'s lobby', { lobbyName: guestLobbyName('iv-other') }],
     ['a non-interviews lobby', { lobbyName: 'orgiq:initiative:p-1' }],
@@ -196,6 +203,10 @@ describe('guest scope: the open video-session routes', () => {
     ['a DM lobby', { lobbyName: 'interviews:dm:guest:inv-1:u-vera' }],
     ['its own lobby named as documentId', { documentId: guestLobbyName(OWN) }],
     ['its own lobby plus a documentId', { lobbyName: guestLobbyName(OWN), documentId: 'doc-1' }],
+    ['its own lobby plus another interview\'s lobby as documentId', { lobbyName: guestLobbyName(OWN), documentId: guestLobbyName('iv-other') }],
+    ['another lobby with its own lobby as documentId', { lobbyName: 'orgiq:initiative:p-1', documentId: guestLobbyName(OWN) }],
+    ['its own lobby as a document review', { lobbyName: guestLobbyName(OWN), kind: 'document-review' }],
+    ['its own lobby naming documents', { lobbyName: guestLobbyName(OWN), documentIds: ['doc-1'] }],
     ['no body', undefined],
   ])('%s is refused by the gate', async (_label, body) => {
     for (const r of open) expect([r.url, refusedByGuestGate(await call(r.method, r.url, mint(), body))]).toEqual([r.url, true]);
