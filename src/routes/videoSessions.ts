@@ -454,8 +454,6 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
       : guestCaller
       ? { enabled: false, transcribe: false, reason: 'interview-refused' }
       : await askInterviewRecordingDecision(bearerOf(req.headers), lobbyName);
-    // When that answer arrived: the newest answer wins a live call's row.
-    const interviewDecidedAt = Date.now();
     const recordingDecision: { enabled: boolean; reason: string; transcribe?: boolean } = interviewDecision
       ? interviewDecision
       : hangout
@@ -604,15 +602,14 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
         // it; a later joiner's own request did not change what LVS is doing —
         // except an interview's call LVS can switch, whose decision is asked
         // again now with this joiner's own bearer (the candidate joins right
-        // after answering) and applied mid-call, newest answer winning
+        // after answering) and applied mid-call in the BFF's version order
         // (recordings/interviewRecordingLive.ts). A guest was not asked above.
         let decided = existing.recording;
         if (reaskOnJoin(existing)) {
           const fresh = guestCaller || !interviewDecision
             ? await askInterviewRecordingDecision(bearerOf(req.headers), lobbyName)
             : interviewDecision;
-          const at = guestCaller || !interviewDecision ? Date.now() : interviewDecidedAt;
-          const applied = await applyInterviewDecision(lobbyName, existing.sessionId, fresh, at, { store: videoSessionRepo });
+          const applied = await applyInterviewDecision(lobbyName, existing.sessionId, fresh, { store: videoSessionRepo });
           if (!applied.ok) log.error({ sessionId: existing.sessionId }, '[videoSessions] interview recording switch not confirmed on join');
           decided = applied.recording ?? existing.recording;
         }
@@ -633,13 +630,13 @@ videoSessionsRouter.post('/sessions', requireAuth, asyncHandler(async (req: Requ
     // keeps the configuration it was made with and does not report it, so the
     // BFF's answer just asked is not what LVS is running. Stamp "unknown"
     // instead of a fresh decision, which also keeps captions off.
-    // A fresh interview call is stamped with when its answer arrived and, when
+    // A fresh interview call is stamped with the BFF's version of its answer and, when
     // LVS was given a real profile (a yes, or a no that may still turn to yes:
     // interviewRecordingConfiguration), as switchable mid-call.
     const rowDecision: VideoSessionRecordingDecision = interviewDecision && reused
       ? { ...INTERVIEW_DECISION_UNKNOWN }
       : interviewDecision
-      ? freshInterviewRecording(interviewDecision, interviewDecidedAt)
+      ? freshInterviewRecording(interviewDecision)
       : recordingDecision;
     if (interviewDecision && reused) {
       log.warn({ lobbyName, channelArn }, '[videoSessions] interview call reused by LVS with no row — decision unknown, not re-decided');

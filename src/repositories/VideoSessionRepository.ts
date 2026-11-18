@@ -280,18 +280,16 @@ export class VideoSessionRepository extends BaseRepository implements VideoSessi
     documentId: string,
     sessionId: string,
     recording: VideoSessionRecordingDecision,
-    expected: { decidedAt: number | null },
+    expected: { rev: number | null },
   ): Promise<VideoSessionRecord | null> {
-    const names: Record<string, string> = { '#recording': 'recording', '#status': 'status' };
+    const names: Record<string, string> = { '#recording': 'recording', '#status': 'status', '#rev': 'rev' };
     const values: Record<string, unknown> = { ':recording': recording, ':active': 'active' };
     let held: string;
-    if (expected.decidedAt === null) {
-      names['#decidedAt'] = 'decidedAt';
-      held = '(attribute_not_exists(#recording) OR attribute_not_exists(#recording.#decidedAt))';
+    if (expected.rev === null) {
+      held = '(attribute_not_exists(#recording) OR attribute_not_exists(#recording.#rev))';
     } else {
-      names['#decidedAt'] = 'decidedAt';
-      values[':held'] = expected.decidedAt;
-      held = '#recording.#decidedAt = :held';
+      values[':held'] = expected.rev;
+      held = '#recording.#rev = :held';
     }
     try {
       const after = await this.updateItem({

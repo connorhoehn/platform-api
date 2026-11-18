@@ -150,9 +150,9 @@ describe('POST /internal/recordings/interview-decision', () => {
     }
   }
 
-  const waiting: VideoSessionRecordingDecision = { enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decidedAt: 1 };
-  const yes = { purpose: 'interview-decision', lobbyName: LOBBY, record: true, transcribe: true, reason: 'interview-consented' };
-  const no = { ...yes, record: false, transcribe: false, reason: 'interview-recording-declined' };
+  const waiting: VideoSessionRecordingDecision = { enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decisionVersion: 0, rev: 1 };
+  const yes = { purpose: 'interview-decision', lobbyName: LOBBY, record: true, transcribe: true, reason: 'interview-consented', decisionVersion: 1 };
+  const no = { ...yes, record: false, transcribe: false, reason: 'interview-recording-declined', decisionVersion: 2 };
 
   it('the candidate answered yes from inside the call: recording switches on', async () => {
     const w = await live(waiting);
@@ -167,7 +167,7 @@ describe('POST /internal/recordings/interview-decision', () => {
     const res = await push(w.deps, no);
     expect(res.status).toBe(200);
     expect(res.json.recording).toEqual({ enabled: false, transcribe: false, reason: 'interview-recording-declined' });
-    expect(w.lvsState).toMatchObject({ recording: false, puts: [true, false] });
+    expect(w.lvsState).toMatchObject({ recording: false, puts: [true, false, false] });
   });
 
   it('a stop LVS does not finish answers 503, and the BFF\'s retry stops it', async () => {
@@ -178,6 +178,17 @@ describe('POST /internal/recordings/interview-decision', () => {
     fixed.lvsState.recording = true;
     expect((await push(fixed.deps, no)).status).toBe(200);
     expect(fixed.lvsState.recording).toBe(false);
+  });
+
+  it('a retried or replayed yes arriving after the no (an older decisionVersion) does not restart recording', async () => {
+    const w = await live(waiting);
+    await push(w.deps, yes);
+    await push(w.deps, no);
+    const res = await push(w.deps, yes);
+    expect(res.status).toBe(200);
+    expect(res.json.recording).toEqual({ enabled: false, transcribe: false, reason: 'interview-recording-declined' });
+    expect(w.lvsState.recording).toBe(false);
+    expect(w.lvsState.puts.filter(Boolean)).toEqual([true]);
   });
 
   it('no live call: nothing to apply', async () => {

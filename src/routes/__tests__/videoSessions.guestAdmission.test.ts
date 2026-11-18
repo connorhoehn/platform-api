@@ -152,12 +152,12 @@ describe('another interview\'s lobby, even with the guest admitted to its own', 
 });
 
 describe('once admitted', () => {
-  it('create finds the panel\'s call (findOrCreate forced), writes nothing, and asks no recording decision', async () => {
+  it('create finds the panel\'s call (findOrCreate forced) and writes no session row; a call that records is re-asked its decision (recordings/interviewRecordingLive.ts)', async () => {
     admitted = true;
     const res = await call('/api/video/sessions', { lobbyName: OWN });
     expect(res.statusCode).toBe(200);
     expect(res.body).toMatchObject({ sessionId: 's-1', reused: true });
-    expect(bffAsks().map(([u]) => u)).toEqual([`${BFF}/lobby-access`]);
+    expect(bffAsks().map(([u]) => u)).toEqual([`${BFF}/lobby-access`, `${BFF}/recording-decision`]);
     expect(JSON.parse(lvsCalls()[0][1].body)).toMatchObject({ lobbyName: OWN, findOrCreate: true });
     expect(mockCreateSession).not.toHaveBeenCalled();
   });

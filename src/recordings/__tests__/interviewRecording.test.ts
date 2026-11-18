@@ -136,3 +136,14 @@ describe('the closed vocabulary', () => {
       .resolves.toEqual({ enabled: false, reason: 'interview-authority-unavailable' });
   });
 });
+
+describe('decisionFromBffAnswer: the BFF\'s decisionVersion', () => {
+  // Imported here so the suite above keeps its own import list.
+  const { decisionFromBffAnswer } = jest.requireActual('../interviewRecording') as typeof import('../interviewRecording');
+  it('carries a non-negative number as the version; anything else is version 0; absent stays absent (read as 0)', () => {
+    expect(decisionFromBffAnswer({ record: true, transcribe: true, decisionVersion: 1763500000000 })).toEqual({ enabled: true, transcribe: true, reason: 'interview-consented', version: 1763500000000 });
+    expect(decisionFromBffAnswer({ record: false, reason: 'interview-recording-declined', decisionVersion: 7 })).toMatchObject({ enabled: false, version: 7 });
+    for (const bad of [-1, '9', null, Number.NaN]) expect(decisionFromBffAnswer({ record: true, decisionVersion: bad }).version).toBe(0);
+    expect(decisionFromBffAnswer({ record: true })).not.toHaveProperty('version');
+  });
+});

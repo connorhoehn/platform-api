@@ -62,4 +62,17 @@ run('actual isolated Dynamo participant call binding', () => {
     expect(stored.participantHistory!['pid-one']!.leftAt).toBeDefined();
     expect(stored.participantHistory!['pid-new']!.callBinding).toBeUndefined();
   });
+  test('the recording decision write holds only while the row still carries the rev it read, and only while active', async () => {
+    const lobby = 'interviews:interview:iv-acceptance';
+    await repo.createSession({ ...row, documentId: lobby, participants: [], participantHistory: {} });
+    const first = { enabled: false, reason: 'interview-consent-missing', switchable: true, decisionVersion: 0, rev: 1 };
+    expect(await repo.setRecordingDecision(lobby, row.sessionId, first, { rev: null })).toMatchObject({ recording: first });
+    expect(await repo.setRecordingDecision(lobby, row.sessionId, { ...first, rev: 2 }, { rev: null })).toBeNull();
+    const on = { ...first, enabled: true, reason: 'interview-consented', decisionVersion: 1, rev: 2 };
+    expect(await repo.setRecordingDecision(lobby, row.sessionId, on, { rev: 1 })).toMatchObject({ recording: on });
+    expect(await repo.setRecordingDecision(lobby, row.sessionId, { ...on, rev: 3 }, { rev: 1 })).toBeNull();
+    await repo.endSession(lobby, row.sessionId, '2026-10-10T13:00:00Z');
+    expect(await repo.setRecordingDecision(lobby, row.sessionId, { ...on, rev: 3 }, { rev: 2 })).toBeNull();
+  });
 });
+

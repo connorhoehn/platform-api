@@ -2,7 +2,7 @@
 //
 // POST /internal/recordings/erase { lobbyName }
 // POST /internal/recordings/interview-decision
-//   { purpose: 'interview-decision', lobbyName, record, transcribe, reason }
+//   { purpose: 'interview-decision', lobbyName, record, transcribe, reason, decisionVersion }
 //   (the BFF's recording answer changed during a live call; see the route)
 // Each body names its route in `purpose` (erase: 'recording-erase', or absent
 // for the BFF already deployed), so a signed body does not replay elsewhere.
@@ -146,9 +146,10 @@ export function createInternalRecordingsRouter(
   // The BFF's answer changed while the interview's call may be live (the
   // candidate answered the consent questions from inside the call). Body is
   // the BFF's own D2 answer for the lobby plus this route's purpose:
-  // { purpose: 'interview-decision', lobbyName, record, transcribe, reason }.
-  // Applied to the live call as an asked answer is
-  // (recordings/interviewRecordingLive.ts), newest answer winning: a yes
+  // { purpose: 'interview-decision', lobbyName, record, transcribe, reason,
+  //   decisionVersion }. Applied to the live call as an asked answer is
+  // (recordings/interviewRecordingLive.ts), in the BFF's version order (a
+  // retried or replayed older answer changes nothing): a yes
   // switches recording on only on a call LVS holds a profile for; a no
   // switches it off. 200 `{ applied, sessionId, recording }`; no live call is
   // `{ applied: false }`; a switch LVS did not take (or a stop it did not
@@ -160,11 +161,10 @@ export function createInternalRecordingsRouter(
     const lobbyName = body.lobbyName;
     if (!interviewIdOfLobby(lobbyName)) { res.status(400).json({ error: 'lobbyName must be an interviews:interview:<id> lobby' }); return; }
     if (typeof body.record !== 'boolean') { res.status(400).json({ error: 'record must be a boolean' }); return; }
-    const decidedAt = Date.now();
     try {
       const row = await live.sessions.findActiveByLobbyName(lobbyName as string);
       if (!row) { res.status(200).json({ applied: false }); return; }
-      const out = await applyInterviewDecision(lobbyName as string, row.sessionId, decisionFromBffAnswer(body), decidedAt, {
+      const out = await applyInterviewDecision(lobbyName as string, row.sessionId, decisionFromBffAnswer(body), {
         store: live.sessions, ...(live.lvs ? { lvs: live.lvs } : {}), ...(live.sleep ? { sleep: live.sleep } : {}),
       });
       const recording = decisionForClient(out.recording) ?? null;

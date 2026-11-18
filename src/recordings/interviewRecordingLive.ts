@@ -21,24 +21,29 @@
 //     already in the call.
 //
 // Applying an answer (`applyInterviewDecision`):
-//   - The newest answer wins. Each answer carries `decidedAt` (when it reached
-//     this service); the row keeps the one it holds, an older answer is
-//     dropped, and the write is conditional on the row still holding what was
-//     read (a lost race re-reads and decides again).
+//   - The BFF owns the order. Each answer carries its `decisionVersion` (an
+//     answer without one is version 0) and the row keeps the version it
+//     holds: an older answer is dropped; at an equal version a decline (a
+//     final no) beats anything and a still-open no never undoes a yes. Every
+//     write is conditional on the row's write revision (`rev`), so a lost
+//     race re-reads and decides again.
 //   - Only the BFF's own 200 answers act; a refusal or an unreachable BFF
 //     changes nothing (nothing starts without a yes, and a blip stops nothing).
-//   - A yes on a switchable row: the row is written first, then LVS's
-//     recording is switched on (PUT /api/channels/:arn/recording-config).
-//     When LVS does not take it, LVS is switched off again (a 503 may have
-//     saved the configuration) and the row is rolled back.
-//   - A no on a switchable row (or one whose configuration is unknown): the
-//     row is written, then LVS is switched off EVERY time, whatever the row
-//     said, because LVS can be on behind a row that says off (a saved
-//     configuration under a 503, a row write that failed after a switch).
-//     LVS's stop does not wait, so the stop is confirmed by reading LVS's
-//     recording state; an unconfirmed stop is reported (`ok: false`) and the
-//     next join or push switches it off again.
-//   - A yes on a row LVS holds no profile for starts nothing.
+//   - A yes on a switchable row that is off: the row is written first, then
+//     LVS's recording is switched on, then the row is read again and, if a no
+//     landed meanwhile, LVS is switched off. When LVS does not take the yes,
+//     it is switched off again (a 503 may have saved the configuration) and
+//     the row is rolled back. A yes on a row already on only restamps it.
+//   - A no on a row LVS could be recording (switchable, on, unknown, or with
+//     an unconfirmed stop): the row is written, then LVS is switched off
+//     whatever the row said. LVS reports "not recording" while a start is
+//     still spawning and drops a stop sent then, so the off switch is resent
+//     on every check and the stop counts only after two clear reads in a row.
+//     An unconfirmed stop is reported (`ok: false`) and stamped
+//     `stopUnconfirmed`, and the next join or push stops it again.
+//   - A decline is final for the call: the row stops being switchable, a
+//     later yes is ignored (it applies to the next call), and the client
+//     stops looking. A still-open no (consent not answered) keeps it waiting.
 // A recording started mid-call keeps the profile the call was made with
 // (LVS cannot change a running call's profile): one made while consent was
 // open is `dm`, so it has no transcript and the call no captions.
@@ -57,38 +62,49 @@ const BFF_ANSWERS: ReadonlySet<string> = new Set([
   'interview-consented', 'interview-recording-declined', 'interview-consent-missing', 'interview-not-open', 'interview-not-consented',
 ]);
 
+/** The no answers that are final for the call (a decline): the row stops being switchable. */
+const FINAL_NO: ReadonlySet<string> = new Set(['interview-recording-declined', 'interview-not-open', 'interview-not-consented']);
+
 /** How many times a lost write race is re-read and decided again. */
 const MAX_RACES = 3;
 
 /**
- * The row stamp for a fresh interview call: its decision, when it arrived,
- * and (for a yes or an open no) the profile LVS was given, which makes it
- * switchable mid-call. Must match interviewRecordingConfiguration.
+ * The row stamp for a fresh interview call: its decision and the BFF's
+ * version of it, and (for a yes or an open no) the profile LVS was given,
+ * which makes it switchable mid-call. Must match interviewRecordingConfiguration.
  */
-export function freshInterviewRecording(decision: InterviewRecordingDecision, decidedAt: number): VideoSessionRecordingDecision {
-  if (decision.enabled) return { ...decision, switchable: true, lvsProfile: decision.transcribe ? 'hangout' : 'dm', decidedAt };
-  if (isOpenInterviewDecision(decision.reason)) return { ...decision, switchable: true, lvsProfile: 'dm', decidedAt };
-  return { ...decision, decidedAt };
+export function freshInterviewRecording(decision: InterviewRecordingDecision): VideoSessionRecordingDecision {
+  const { version, ...d } = decision;
+  const stamp = { decisionVersion: version ?? 0, rev: 1 };
+  if (d.enabled) return { ...d, switchable: true, lvsProfile: d.transcribe ? 'hangout' : 'dm', ...stamp };
+  if (isOpenInterviewDecision(d.reason)) return { ...d, switchable: true, lvsProfile: 'dm', ...stamp };
+  return { ...d, ...stamp };
+}
+
+/** May LVS be recording behind this decision without the row being switchable (a call made before this release, an unknown one)? */
+function lvsMayRecord(held: VideoSessionRecordingDecision | undefined): boolean {
+  return held?.enabled === true || held?.reason === 'interview-decision-unknown' || held?.stopUnconfirmed === true;
 }
 
 /** Should a joiner's arrival ask the BFF again for this row? */
 export function reaskOnJoin(row: Pick<VideoSessionRecord, 'documentId' | 'status' | 'recording'> | null | undefined): boolean {
   if (!row || row.status !== 'active' || !isInterviewRecordingLobby(row.documentId)) return false;
-  return row.recording?.switchable === true || row.recording?.reason === 'interview-decision-unknown';
+  return row.recording?.switchable === true || lvsMayRecord(row.recording);
 }
 
 /**
- * The decision as the client sees it: the internal stamps removed, and
- * `pending: true` while the call may still start recording, so the call
- * chrome knows to look again (POST /api/video/sessions/:id/recording-state).
+ * The decision as the client sees it: the internal stamps removed, `pending:
+ * true` while the call may still start recording (the call chrome looks
+ * again: POST /api/video/sessions/:id/recording-state), and `enabled: true`
+ * while a stop is unconfirmed (LVS may still be recording).
  */
 export function decisionForClient(recording: VideoSessionRecordingDecision | undefined | null):
   { enabled: boolean; reason: string; transcribe?: boolean; pending?: true } | undefined {
   if (!recording) return undefined;
-  const { switchable, lvsProfile: _profile, decidedAt: _at, ...rest } = recording;
+  const { switchable, lvsProfile: _profile, decisionVersion: _version, rev: _rev, stopUnconfirmed, ...rest } = recording;
+  if (stopUnconfirmed === true) return { ...rest, enabled: true };
   return switchable === true && rest.enabled !== true && isOpenInterviewDecision(rest.reason) ? { ...rest, pending: true } : rest;
 }
-
 export interface LvsRecordingSwitch {
   /** Switch LVS's recording for a channel; true when LVS took it (2xx). */
   set(channelArn: string, enabled: boolean): Promise<boolean>;
@@ -136,14 +152,20 @@ export const httpLvsRecording: LvsRecordingSwitch = {
   },
 };
 
-const STOP_CHECKS = 5;
-const STOP_CHECK_GAP_MS = 200;
+const STOP_CHECKS = 8;
+const STOP_CHECK_GAP_MS = 250;
 
-/** Switch LVS off and read its state until it says it is not recording. */
+/**
+ * Switch LVS off until two reads in a row say it is not recording. The off
+ * switch is resent before each read: LVS drops a stop that arrives while a
+ * start is still spawning, and says "not recording" meanwhile.
+ */
 async function stopAndConfirm(channelArn: string, lvs: LvsRecordingSwitch, sleep: (ms: number) => Promise<void>): Promise<boolean> {
-  if (!await lvs.set(channelArn, false)) return false;
+  let clear = 0;
   for (let i = 0; i < STOP_CHECKS; i++) {
-    if (await lvs.isRecording(channelArn) === false) return true;
+    const took = await lvs.set(channelArn, false);
+    clear = took && await lvs.isRecording(channelArn) === false ? clear + 1 : 0;
+    if (clear >= 2) return true;
     if (i < STOP_CHECKS - 1) await sleep(STOP_CHECK_GAP_MS);
   }
   return false;
@@ -157,14 +179,17 @@ export interface ApplyResult {
 }
 
 /**
- * Apply the BFF's answer, which reached this service at `decidedAt`, to the
- * live interview call `lobbyName` / `sessionId`. Never throws.
+ * Apply the BFF's answer to the live interview call `lobbyName` /
+ * `sessionId`. Never throws.
  */
 export async function applyInterviewDecision(
-  lobbyName: string, sessionId: string, decision: InterviewRecordingDecision, decidedAt: number, deps: LiveDeps,
+  lobbyName: string, sessionId: string, decision: InterviewRecordingDecision, deps: LiveDeps,
 ): Promise<ApplyResult> {
   const lvs = deps.lvs ?? httpLvsRecording;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const version = decision.version ?? 0;
+  const { version: _v, ...said } = decision;
+  const write = (next: VideoSessionRecordingDecision, rev: number | null) => deps.store.setRecordingDecision(lobbyName, sessionId, next, { rev });
   try {
     for (let race = 0; race < MAX_RACES; race++) {
       const row = await deps.store.getSession(lobbyName, sessionId);
@@ -172,46 +197,70 @@ export async function applyInterviewDecision(
         return { recording: row?.recording, ok: true };
       }
       const held = row.recording;
-      const heldAt = held?.decidedAt ?? null;
-      if (heldAt !== null && heldAt > decidedAt) return { recording: held, ok: true }; // a newer answer is already applied
+      const heldVersion = held?.decisionVersion ?? 0;
+      const rev = held?.rev ?? null;
+      const nextRev = (held?.rev ?? 0) + 1;
+      const finalNo = !decision.enabled && FINAL_NO.has(decision.reason);
+      // The BFF's order: older answers lose; at an equal version a decline
+      // beats anything, and a still-open no never undoes a yes.
+      if (version < heldVersion) return { recording: held, ok: true };
+      if (version === heldVersion && !finalNo && (decision.enabled ? FINAL_NO.has(held?.reason ?? '') : held?.enabled === true)) {
+        return { recording: held, ok: true };
+      }
       const switchable = held?.switchable === true;
-      const unknown = held?.reason === 'interview-decision-unknown';
 
       if (decision.enabled) {
-        if (!switchable) return { recording: held, ok: true }; // LVS holds no profile for it: never start
-        const next: VideoSessionRecordingDecision = {
-          enabled: true, transcribe: held!.lvsProfile === 'hangout' && decision.transcribe, reason: 'interview-consented',
-          switchable: true, ...(held!.lvsProfile ? { lvsProfile: held!.lvsProfile } : {}), decidedAt,
-        };
-        if (!await deps.store.setRecordingDecision(lobbyName, sessionId, next, { decidedAt: heldAt })) continue;
-        if (await lvs.set(row.channelArn, true)) {
-          log.info({ sessionId }, 'interview recording switched on mid-call on the BFF\'s yes');
-          return { recording: next, ok: true };
+        if (held?.enabled === true) { // already on: restamp only, LVS untouched
+          const restamped = { ...held, decisionVersion: version, rev: nextRev };
+          if (!await write(restamped, rev)) continue;
+          return { recording: restamped, ok: true };
         }
-        // LVS did not take it. A 503 may still have saved `enabled: true`, so
-        // switch it off again, then put the row back (only if ours is still
-        // the newest; a newer answer has already decided otherwise).
-        const cleared = await stopAndConfirm(row.channelArn, lvs, sleep);
-        if (!cleared) log.error({ sessionId }, 'interview recording switch failed and LVS could not be confirmed off');
-        const back: VideoSessionRecordingDecision = held ?? { enabled: false, reason: 'interview-consent-missing' };
-        await deps.store.setRecordingDecision(lobbyName, sessionId, back, { decidedAt });
-        return { recording: back, ok: false };
+        if (!switchable) return { recording: held, ok: true }; // no profile, or declined for this call: never start
+        const next: VideoSessionRecordingDecision = {
+          enabled: true, transcribe: held!.lvsProfile === 'hangout' && said.transcribe, reason: 'interview-consented',
+          switchable: true, ...(held!.lvsProfile ? { lvsProfile: held!.lvsProfile } : {}), decisionVersion: version, rev: nextRev,
+        };
+        if (!await write(next, rev)) continue;
+        if (!await lvs.set(row.channelArn, true)) {
+          // LVS did not take it. A 503 may still have saved `enabled: true`:
+          // switch it off again, then put the row back (only if ours is still
+          // the row's latest write).
+          const cleared = await stopAndConfirm(row.channelArn, lvs, sleep);
+          if (!cleared) log.error({ sessionId }, 'interview recording switch failed and LVS could not be confirmed off');
+          const back: VideoSessionRecordingDecision = { ...held!, rev: nextRev + 1, ...(cleared ? {} : { stopUnconfirmed: true }) };
+          await write(back, nextRev);
+          return { recording: back, ok: false };
+        }
+        // A no may have landed between our row write and the switch (its own
+        // stop then raced our start): read the row again and obey it.
+        const after = (await deps.store.getSession(lobbyName, sessionId))?.recording;
+        if (after && after.rev !== nextRev && after.enabled !== true) {
+          const stopped = await stopAndConfirm(row.channelArn, lvs, sleep);
+          if (!stopped) log.error({ sessionId }, 'a no landed during the switch-on and LVS could not be confirmed off');
+          return { recording: after, ok: stopped };
+        }
+        log.info({ sessionId }, 'interview recording switched on mid-call on the BFF\'s yes');
+        return { recording: next, ok: true };
       }
 
       const next: VideoSessionRecordingDecision = {
-        enabled: false, transcribe: false, reason: decision.reason,
-        ...(switchable ? { switchable: true } : {}), ...(held?.lvsProfile ? { lvsProfile: held.lvsProfile } : {}), decidedAt,
+        enabled: false, transcribe: false, reason: said.reason,
+        ...(switchable && !finalNo ? { switchable: true } : {}), ...(held?.lvsProfile ? { lvsProfile: held.lvsProfile } : {}),
+        decisionVersion: version, rev: nextRev,
       };
-      if (!await deps.store.setRecordingDecision(lobbyName, sessionId, next, { decidedAt: heldAt })) continue;
-      if (!switchable && !unknown) return { recording: next, ok: true }; // LVS has nothing to switch
+      if (!await write(next, rev)) continue;
+      if (!switchable && !lvsMayRecord(held)) return { recording: next, ok: true }; // LVS has nothing to switch
       // Every no on a row LVS could be recording switches LVS off, whatever the row said.
-      const stopped = await stopAndConfirm(row.channelArn, lvs, sleep);
-      if (!stopped) log.error({ sessionId, reason: decision.reason }, 'interview recording not confirmed stopped on the BFF\'s no');
-      else if (held?.enabled) log.info({ sessionId, reason: decision.reason }, 'interview recording switched off mid-call on the BFF\'s no');
-      return { recording: next, ok: stopped };
+      if (await stopAndConfirm(row.channelArn, lvs, sleep)) {
+        if (held?.enabled) log.info({ sessionId, reason: said.reason }, 'interview recording switched off mid-call on the BFF\'s no');
+        return { recording: next, ok: true };
+      }
+      log.error({ sessionId, reason: said.reason }, 'interview recording not confirmed stopped on the BFF\'s no');
+      const unconfirmed = { ...next, stopUnconfirmed: true, rev: nextRev + 1 };
+      return { recording: (await write(unconfirmed, nextRev)) ? unconfirmed : next, ok: false };
     }
     const now = await deps.store.getSession(lobbyName, sessionId);
-    return { recording: now?.recording, ok: true }; // newer answers kept winning the row: they decide
+    return { recording: now?.recording, ok: true }; // newer writes kept winning the row: they decide
   } catch (err) {
     log.warn({ sessionId, reason: err instanceof Error ? err.name : 'error' }, 'interview decision not applied');
     return { recording: undefined, ok: false };

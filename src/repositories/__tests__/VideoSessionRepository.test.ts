@@ -175,3 +175,37 @@ test('a main call or temporary breakout and its hangout activity pointer are com
   expect(writes[1].Put.Item).toMatchObject({ orgId: 'activity#social#room-1', documentId: record.documentId, sessionId: record.sessionId });
   expect(writes[1].Put.Item).not.toHaveProperty('slug'); // Never leaks into the room directory GSI.
 });
+
+describe('setRecordingDecision: a write conditional on the revision it read', () => {
+  const repo = new VideoSessionRepository(docClient);
+  const next = { enabled: true, reason: 'interview-consented', transcribe: false, switchable: true, decisionVersion: 2, rev: 4 };
+
+  it('names the active row and the held rev in its ConditionExpression', async () => {
+    mockSend.mockResolvedValueOnce({ Attributes: { ...SESSION, recording: next } });
+    expect(await repo.setRecordingDecision('doc-1', 'sess-1', next, { rev: 3 })).toEqual({ ...SESSION, recording: next });
+    const input = mockSend.mock.calls[0][0].input;
+    expect(input).toMatchObject({
+      Key: { documentId: 'doc-1', sessionId: 'sess-1' },
+      UpdateExpression: 'SET #recording = :recording',
+      ConditionExpression: 'attribute_exists(sessionId) AND #status = :active AND #recording.#rev = :held',
+      ExpressionAttributeNames: { '#recording': 'recording', '#status': 'status', '#rev': 'rev' },
+      ExpressionAttributeValues: { ':recording': next, ':active': 'active', ':held': 3 },
+      ReturnValues: 'ALL_NEW',
+    });
+  });
+
+  it('a row whose decision has no rev yet is matched by its absence', async () => {
+    mockSend.mockResolvedValueOnce({ Attributes: SESSION });
+    await repo.setRecordingDecision('doc-1', 'sess-1', next, { rev: null });
+    const input = mockSend.mock.calls[0][0].input;
+    expect(input.ConditionExpression).toBe('attribute_exists(sessionId) AND #status = :active AND (attribute_not_exists(#recording) OR attribute_not_exists(#recording.#rev))');
+    expect(input.ExpressionAttributeValues).not.toHaveProperty(':held');
+  });
+
+  it('a failed condition (another write landed first, or the call ended) is null, not an error', async () => {
+    mockSend.mockRejectedValueOnce(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }));
+    expect(await repo.setRecordingDecision('doc-1', 'sess-1', next, { rev: 3 })).toBeNull();
+    mockSend.mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }));
+    await expect(repo.setRecordingDecision('doc-1', 'sess-1', next, { rev: 3 })).rejects.toThrow('throttled');
+  });
+});

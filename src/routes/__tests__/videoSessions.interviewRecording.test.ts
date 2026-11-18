@@ -178,7 +178,7 @@ describe('an interview\'s call: the decision waits for the BFF', () => {
     // Armed but off: the BFF's later yes switches it on mid-call; nothing records before.
     expect(lvsBody().recordingConfiguration).toEqual({ enabled: false, destination: 'local', recordingProfile: 'dm', transcribe: false });
     expect(mockCreateSession.mock.calls[0][0].recording).toEqual({ enabled: false, transcribe: false, reason: 'interview-consent-missing',
-      switchable: true, lvsProfile: 'dm', decidedAt: expect.any(Number) });
+      switchable: true, lvsProfile: 'dm', decisionVersion: 0, rev: 1 });
   });
 
   it('ignores a client that asks for no transcript as well: the BFF\'s yes is the profile', async () => {
@@ -199,7 +199,7 @@ describe('an interview\'s call: the decision waits for the BFF', () => {
 });
 
 describe('a call started before the candidate answered is re-decided when someone joins', () => {
-  const waiting = { enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decidedAt: 1 };
+  const waiting = { enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decisionVersion: 0, rev: 1 };
   const switches = () => mockFetch.mock.calls.filter(([u]) => String(u) === 'https://video.test/api/channels/arn%3Aiv/recording-config');
   let lvs: { recording: boolean };
   /** A live row in a real in-memory store; the BFF answers `decision`; LVS answers the switch with `switchStatus` and keeps state. */
@@ -214,8 +214,11 @@ describe('a call started before the candidate answered is re-decided when someon
     mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
       if (String(url).startsWith(BFF)) return decision();
       if (String(url).endsWith('/recording-config')) {
-        if (switchStatus < 300) lvs.recording = JSON.parse(String(init?.body)).enabled === true;
-        return json(switchStatus, {});
+        // `switchStatus` answers the switch ON; LVS always takes the off switch.
+        const on = JSON.parse(String(init?.body)).enabled === true;
+        const status = on ? switchStatus : 200;
+        if (status < 300) lvs.recording = on;
+        return json(status, {});
       }
       if (String(url).endsWith('/recording')) return json(200, { isRecording: lvs.recording });
       return lvsCreated('arn:iv', true);
@@ -250,7 +253,8 @@ describe('a call started before the candidate answered is re-decided when someon
     await joined(async () => json(200, { record: false, transcribe: false, reason: 'interview-consent-missing' }));
     lvs.recording = true;
     const res = await call('POST', '/api/video/sessions', { lobbyName: LOBBY, findOrCreate: true }, guest);
-    expect(switches().map(([, i]) => JSON.parse(String((i as RequestInit).body)))).toEqual([{ enabled: false }]);
+    // The off switch is resent until two clear reads in a row.
+    expect(switches().map(([, i]) => JSON.parse(String((i as RequestInit).body)))).toEqual([{ enabled: false }, { enabled: false }]);
     expect(lvs.recording).toBe(false);
     expect(res.body.recording).toEqual({ enabled: false, transcribe: false, reason: 'interview-consent-missing', pending: true });
   });
@@ -285,8 +289,8 @@ describe('a call started before the candidate answered is re-decided when someon
   it('LVS refuses the switch: switched off again, the row rolled back, and the next joiner tries again', async () => {
     const store = await joined(async () => json(200, { record: true, transcribe: true, reason: 'interview-consented' }), waiting, 403);
     const res = await call('POST', '/api/video/sessions', { lobbyName: LOBBY, findOrCreate: true }, guest);
-    expect(switches().map(([, i]) => JSON.parse(String((i as RequestInit).body)))).toEqual([{ enabled: true }, { enabled: false }]);
-    expect(await held(store)).toEqual(waiting);
+    expect(switches().map(([, i]) => JSON.parse(String((i as RequestInit).body)))).toEqual([{ enabled: true }, { enabled: false }, { enabled: false }]);
+    expect(await held(store)).toEqual({ ...waiting, rev: 3 });
     expect(res.body.recording).toMatchObject({ enabled: false, pending: true });
   });
 });
@@ -302,19 +306,19 @@ describe('POST /sessions/:id/recording-state: the hook\'s look, open to the gues
   }
 
   it('the decision as the client sees it, pending while open; asks nobody and switches nothing', async () => {
-    const res = await stateWith({ enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decidedAt: 1 }, false);
+    const res = await stateWith({ enabled: false, transcribe: false, reason: 'interview-consent-missing', switchable: true, lvsProfile: 'dm', decisionVersion: 0, rev: 1 }, false);
     expect(res.body).toEqual({ isRecording: false, recording: { enabled: false, transcribe: false, reason: 'interview-consent-missing', pending: true } });
     expect(bffCalls()).toHaveLength(0);
     expect(mockSetRecordingDecision).not.toHaveBeenCalled();
   });
 
   it('LVS recording behind a row that says off (a stop not finished) shows as recording', async () => {
-    const res = await stateWith({ enabled: false, transcribe: false, reason: 'interview-recording-declined', switchable: true, decidedAt: 2 }, true);
+    const res = await stateWith({ enabled: false, transcribe: false, reason: 'interview-recording-declined', switchable: true, decisionVersion: 1, rev: 2 }, true);
     expect(res.body.recording).toMatchObject({ enabled: true });
   });
 
   it('LVS unreadable: the row\'s decision alone', async () => {
-    const res = await stateWith({ enabled: true, transcribe: false, reason: 'interview-consented', switchable: true, decidedAt: 2 }, 'down');
+    const res = await stateWith({ enabled: true, transcribe: false, reason: 'interview-consented', switchable: true, decisionVersion: 1, rev: 2 }, 'down');
     expect(res.body).toEqual({ isRecording: null, recording: { enabled: true, transcribe: false, reason: 'interview-consented' } });
   });
 });
@@ -356,9 +360,9 @@ describe('a guest starts nothing', () => {
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
-  it('finds the panel\'s call: findOrCreate is forced, the BFF is not asked, the row still names the lead', async () => {
+  it('finds the panel\'s call: findOrCreate is forced, a settled call asks the BFF nothing, the row still names the lead', async () => {
     const row = { documentId: LOBBY, sessionId: 's-1', channelArn: 'arn:iv', status: 'active', startedBy: 'lead-1',
-      recording: { enabled: true, transcribe: true, reason: 'interview-consented' } };
+      recording: { enabled: false, transcribe: false, reason: 'interview-recording-declined' } };
     mockFindActiveByLobbyName.mockResolvedValue(row);
     world(null, () => lvsCreated('arn:iv', true));
     const res = await call('POST', '/api/video/sessions', { lobbyName: LOBBY, findOrCreate: false, recordingConfiguration: { enabled: true } }, guest);

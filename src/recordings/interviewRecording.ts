@@ -107,6 +107,17 @@ export interface InterviewRecordingDecision {
   /** The transcript with the recording and live captions. */
   transcribe: boolean;
   reason: InterviewRecordingReason;
+  /**
+   * The BFF's `decisionVersion` (its consent row's version: a monotonic
+   * integer or an updatedAt in ms). The BFF owns the order of its answers;
+   * an answer without one (an older BFF) is version 0.
+   */
+  version?: number;
+}
+
+/** A body's `decisionVersion` as a version; 0 when absent or not a non-negative finite number. */
+export function decisionVersionOf(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 0;
 }
 
 /**
@@ -169,16 +180,18 @@ async function ask(route: 'recording-decision' | 'recording-access', bearer: str
 }
 
 /**
- * The BFF's D2 answer body `{ record, transcribe, reason }` as a decision:
+ * The BFF's D2 answer body `{ record, transcribe, reason, decisionVersion }` as a decision:
  * `record === true` is the only yes; a no keeps the BFF's reason when it is
  * one this service knows. Used for an asked answer and a pushed one
  * (POST /internal/recordings/interview-decision).
  */
 export function decisionFromBffAnswer(body: Record<string, unknown>): InterviewRecordingDecision {
   const transcribe = body.transcribe === true;
-  if (body.record === true) return { enabled: true, transcribe, reason: 'interview-consented' };
+  // Present only when the BFF sent one; absent reads as version 0.
+  const v = body.decisionVersion === undefined ? {} : { version: decisionVersionOf(body.decisionVersion) };
+  if (body.record === true) return { enabled: true, transcribe, reason: 'interview-consented', ...v };
   const said = body.reason;
-  return { enabled: false, transcribe, reason: typeof said === 'string' && BFF_NO_REASONS.has(said) ? said as InterviewRecordingReason : 'interview-not-consented' };
+  return { enabled: false, transcribe, reason: typeof said === 'string' && BFF_NO_REASONS.has(said) ? said as InterviewRecordingReason : 'interview-not-consented', ...v };
 }
 
 /**
