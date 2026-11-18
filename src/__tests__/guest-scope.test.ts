@@ -219,6 +219,13 @@ describe('guest scope: the open video-session routes', () => {
     expect(refusedByGuestGate(await call('GET', '/api/recordings', token, undefined))).toBe(true);
   });
 
+  it('a guest subject alone (no guest claim, a staff role) is still a guest, with no lobby', async () => {
+    const token = mint({ guest: undefined, role: 'recruiter' });
+    expect(isGuestClaims(jwt.decode(token) as jwt.JwtPayload)).toBe(true);
+    for (const r of open) expect([r.url, refusedByGuestGate(await call(r.method, r.url, token, { lobbyName: guestLobbyName(OWN) }))]).toEqual([r.url, true]);
+    expect(refusedByGuestGate(await call('GET', '/api/recordings', token, undefined))).toBe(true);
+  });
+
   it('/end is not open to a guest, even for its own lobby', async () => {
     expect(refusedByGuestGate(await call('POST', '/api/video/sessions/x1/end', mint(), { lobbyName: guestLobbyName(OWN) }))).toBe(true);
   });
@@ -261,5 +268,67 @@ describe('guest scope: the SKIP_AUTH decode path and optionalAuth', () => {
     await optionalAuth(req('/api/video/sessions/x1/end', mint(), { lobbyName: guestLobbyName(OWN) }), r as unknown as Response, next);
     expect(next).not.toHaveBeenCalled();
     expect(r.statusCode).toBe(404);
+  });
+});
+
+describe('guest scope: an expired token and the gateway\'s on-behalf-of signature', () => {
+  // A guest whose token runs out mid-call is told so (401, refresh), on its
+  // own call's routes and everywhere else; the guest gate's 404 is only for a
+  // token that is still good.
+  function expired(): string {
+    const now = Math.floor(Date.now() / 1000);
+    return jwt.sign({ ...guestClaims, iat: now - 700, exp: now - 100 }, SECRET, { algorithm: 'HS256', issuer: 'orgiq-middleware', audience: 'realtime' });
+  }
+  it('an expired guest token answers 401 Token expired on its open routes, /end and the media routes, never the gate\'s 404', async () => {
+    const urls: Array<[string, string]> = [
+      ...GUEST_OPEN_ROUTES.map((r) => [r.method, concrete(r.path)] as [string, string]),
+      ['POST', '/api/video/sessions/x1/end'],
+      ['GET', '/api/recordings'],
+      ['POST', '/api/recordings/x1/playback-token'],
+      ['POST', '/api/recordings/x1/share'],
+      ['POST', '/api/video/captions'],
+    ];
+    for (const [method, url] of urls) {
+      const res = await call(method, url, expired(), { lobbyName: guestLobbyName(OWN) });
+      expect([method, url, res.status, res.json?.error]).toEqual([method, url, 401, 'Token expired']);
+    }
+  });
+
+  it('a guest subject named by a signed gateway trigger gets the gate\'s 404, never a staff principal', async () => {
+    const { signEnvelope, SERVICE_AUTH_HEADER } = await import('@connorhoehn/service-runtime');
+    const prev = process.env.SERVICE_AUTH_SECRET;
+    process.env.SERVICE_AUTH_SECRET = 'guest-scope-service-secret';
+    try {
+      for (const onBehalfOf of [{ userId: 'guest:inv-1', orgId: 'interviews' }, { userId: 'guest:inv-1' }]) {
+        const body = { triggerPayload: {}, onBehalfOf };
+        const res = await fetch(`${base}/api/pipelines/x1/runs`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [SERVICE_AUTH_HEADER]: signEnvelope(body, { secret: 'guest-scope-service-secret', serviceId: 'realtime-examples' }) },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+        });
+        expect([res.status, ((await res.json()) as { code?: string }).code]).toEqual([404, 'guest_out_of_scope']);
+      }
+    } finally {
+      if (prev === undefined) delete process.env.SERVICE_AUTH_SECRET; else process.env.SERVICE_AUTH_SECRET = prev;
+    }
+  });
+});
+
+describe('guest scope: the four media routes by name (O-091)', () => {
+  // The walk above covers every media route by pattern; these are the ones a
+  // candidate's client could plausibly call, named so a regex change cannot
+  // quietly drop them.
+  it.each([
+    ['GET', '/api/recordings'],
+    ['GET', '/api/recordings/x1'],
+    ['POST', '/api/recordings/x1/playback-token'],
+    ['POST', '/api/recordings/x1/share'],
+    ['GET', '/api/recordings/share/x1/playback'],
+    ['POST', '/api/video/captions'],
+  ])('%s %s answers 404 guest_out_of_scope to a live guest token, its own lobby named or not', async (method, url) => {
+    for (const body of [{ lobbyName: guestLobbyName(OWN) }, {}]) {
+      expect(refusedByGuestGate(await call(method, url, mint(), body))).toBe(true);
+    }
   });
 });

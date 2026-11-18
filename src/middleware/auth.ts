@@ -155,8 +155,18 @@ export async function requireAuth(
   // This value is attached only after the document policy verifies signature,
   // current session epoch, tenant, document and operation on this request.
   if (req.documentGrant) { next(); return; }
-  // A gateway call already verified by serviceOnBehalfOf (NFR #72).
-  if (req.serviceActor && req.user) { next(); return; }
+  // A gateway call already verified by serviceOnBehalfOf (NFR #72). That
+  // refuses a guest subject itself; this keeps the rule if anything else ever
+  // sets a service principal naming one.
+  if (req.serviceActor && req.user) {
+    if (isGuestClaims(req.user as unknown as Record<string, unknown>)) {
+      authLog.warn({ route: `${req.method} ${(req.originalUrl || '').split('?')[0]}` }, 'service principal names an interview guest; refused');
+      res.status(404).json({ error: 'Not found', code: 'guest_out_of_scope' });
+      return;
+    }
+    next();
+    return;
+  }
   const orgiqBearer = bearerOf(req);
   if (orgiqBearer && isOrgiqCandidate(orgiqBearer)) {
     const outcome = orgiqPrincipal(req, orgiqBearer);

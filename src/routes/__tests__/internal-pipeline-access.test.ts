@@ -79,6 +79,28 @@ describe('POST /internal/pipeline-access/authorize', () => {
     const res = await post({ organizationId: 'org-1', userId: 'dev-alice', runId: 'run-1' }, false);
     expect(res.status).toBe(401);
   });
+  // Interview guests (lib/guestToken.ts): the gateway asks on behalf of the
+  // socket's subject, and a candidate's is `guest:<inviteId>`. A guest is held
+  // to guest rules here too: no run channel, whoever the run or document names,
+  // and the work graph is not asked.
+  it('refuses a guest subject even where a staff id in its place would pass, and asks no work graph', async () => {
+    const seen: unknown[] = [];
+    const d = deps({
+      liveRun: async () => ({ ownerId: 'guest:inv-1', documentId: 'doc-g' }),
+      documentRow: async () => ({ createdBy: 'guest:inv-1', editors: ['guest:inv-1'], viewers: [], channel: '' }),
+      sharedThroughGraph: async (...a) => { seen.push(a); return { allow: true, ownerId: 'dev-connor' }; },
+    });
+    for (const body of [
+      { organizationId: 'interviews', userId: 'guest:inv-1', runId: 'run-1' },
+      { organizationId: 'interviews', userId: 'guest:inv-1', documentId: 'doc-g' },
+    ]) {
+      const res = await post(body, true, d);
+      expect(res.status).toBe(200);
+      expect(res.json).toEqual({ allow: false, reason: 'guest' });
+    }
+    expect(seen).toEqual([]);
+    await expect(decidePipelineAccess({ organizationId: 'interviews', userId: 'guest:inv-1', runId: 'run-1' }, d)).resolves.toEqual({ allow: false, reason: 'guest' });
+  });
   it('rejects a request naming neither a run nor a document', async () => {
     const res = await post({ organizationId: 'org-1', userId: 'dev-alice' });
     expect(res.status).toBe(400);

@@ -80,6 +80,35 @@ describe('serviceOnBehalfOf (NFR #72)', () => {
     expect(out.statusCode).toBe(400);
   });
 
+  // Interview guests (lib/guestToken.ts): the gateway signs for whoever holds
+  // the socket, and a candidate's socket names `guest:<inviteId>`. On this path
+  // there is no token to read the guest claim from, so the subject alone marks
+  // it, and it gets the guest gate's one answer instead of a staff principal.
+  it.each([
+    ['in the interviews org', { userId: 'guest:inv-1', orgId: 'interviews' }],
+    ['with another org named', { userId: 'guest:inv-1', orgId: 'orgiq' }],
+    ['with no org', { userId: 'guest:inv-1' }],
+  ])('a guest subject %s is refused 404, never run as a person', (_label, onBehalfOf) => {
+    const r = req({ triggerPayload: {}, onBehalfOf });
+    const out = res(); const next = jest.fn();
+    serviceOnBehalfOf(r, out as unknown as Response, next as NextFunction);
+    expect(next).not.toHaveBeenCalled();
+    expect(out.statusCode).toBe(404);
+    expect(out.body).toEqual({ error: 'Not found', code: 'guest_out_of_scope' });
+    expect(r.user).toBeUndefined();
+    expect(r.serviceActor).toBeUndefined();
+  });
+
+  it('requireAuth refuses a guest principal that reached it as a service call', async () => {
+    const r = req({});
+    (r as unknown as { user: unknown }).user = { sub: 'guest:inv-1', orgId: 'interviews' };
+    (r as unknown as { serviceActor: string }).serviceActor = 'realtime-examples';
+    const out = res(); const next = jest.fn();
+    await requireAuth(r, out as unknown as Response, next as NextFunction);
+    expect(next).not.toHaveBeenCalled();
+    expect(out.statusCode).toBe(404);
+  });
+
   it('a request without onBehalfOf passes through untouched (requireAuth decides)', () => {
     const r = req({ triggerPayload: {} }, { sign: false });
     const next = jest.fn();

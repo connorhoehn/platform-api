@@ -20,12 +20,23 @@
 // lib/callSeatAuthority.ts), and lobbyAccess checks the interview id again.
 //
 // The one test for "is this a guest" is `isGuestClaims`: the `guest` claim is
-// present OR the role is `interview-guest`. Either alone marks a guest, so a
-// malformed guest token (a role without the claim, or a claim without an
-// interview id) is still a guest — one with no lobby, so refused everywhere.
+// present OR the role is `interview-guest` OR the subject is `guest:<…>`. Any
+// one marks a guest, so a malformed guest token (a role without the claim, a
+// claim without an interview id, a guest subject with neither) is still a
+// guest — one with no lobby, so refused everywhere. The subject alone is what
+// a path without a token carries: the gateway's signed on-behalf-of envelope
+// (middleware/serviceOnBehalfOf.ts, routes/internal-pipeline-access.ts) names
+// only `userId`, and a candidate's socket names `guest:<inviteId>`.
 
 export const GUEST_ROLE = 'interview-guest';
 export const GUEST_TENANT = 'interviews';
+/** Every guest subject starts with this; no app user id does. */
+export const GUEST_SUBJECT_PREFIX = 'guest:';
+
+/** Is this subject (a token's `sub`, an on-behalf-of `userId`) a guest's? */
+export function isGuestSubject(sub: unknown): boolean {
+  return typeof sub === 'string' && sub.startsWith(GUEST_SUBJECT_PREFIX);
+}
 
 /** The guest's one lobby: `interviews:interview:<interviewId>`. */
 export function guestLobbyName(interviewId: string): string {
@@ -35,7 +46,7 @@ export function guestLobbyName(interviewId: string): string {
 /** Does this token payload (or principal) belong to a guest? The only such test. */
 export function isGuestClaims(claims: Record<string, unknown> | null | undefined): boolean {
   if (!claims) return false;
-  return (claims.guest !== undefined && claims.guest !== null) || claims.role === GUEST_ROLE;
+  return (claims.guest !== undefined && claims.guest !== null) || claims.role === GUEST_ROLE || isGuestSubject(claims.sub);
 }
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;

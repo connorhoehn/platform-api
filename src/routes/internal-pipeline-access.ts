@@ -24,6 +24,7 @@ import { canReadDocument, type EditableDocumentRow } from '../deck/documentEditA
 import { getPipelineBridge } from '../pipeline/bridge-types';
 import { docClient } from '../lib/aws-clients';
 import { tableName } from '../lib/ddb-table-name';
+import { isGuestSubject } from '../lib/guestToken';
 
 const router = Router();
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
@@ -74,6 +75,9 @@ export async function decidePipelineAccess(
   body: { organizationId: string; userId: string; runId?: string; documentId?: string },
   deps: PipelineAccessDeps = defaultPipelineAccessDeps,
 ): Promise<{ allow: boolean; ownerId?: string; documentId?: string; reason?: string }> {
+  // An interview guest's socket (`guest:<inviteId>`, lib/guestToken.ts) reaches
+  // no run channel, whatever the run or its document names.
+  if (isGuestSubject(body.userId)) return { allow: false, reason: 'guest' };
   const live = body.runId ? await deps.liveRun(body.runId).catch(() => null) : null;
   const ownerId = live?.ownerId;
   if (ownerId && ownerId === body.userId) return { allow: true, ownerId, ...(live?.documentId ? { documentId: live.documentId } : {}) };
@@ -145,6 +149,8 @@ export function createInternalPipelineAccessRouter(deps: PipelineAccessDeps = de
         return;
       }
       const { graphs, ...body } = b as any;
+      // A guest is refused before anything is read, the work graph included.
+      if (isGuestSubject(body.userId)) { res.status(200).json({ allow: false, reason: 'guest' }); return; }
       const decided = await decidePipelineAccess(body, deps);
       // NFR #172: not the owner, not a reader of its document — does the
       // owner's work graph show it to this user?

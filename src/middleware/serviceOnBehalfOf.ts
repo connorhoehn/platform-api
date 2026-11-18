@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { SERVICE_AUTH_HEADER, verifyEnvelope } from '@connorhoehn/service-runtime';
 import { withContext } from '../lib/logger';
+import { isGuestSubject } from '../lib/guestToken';
 
 // A run triggered over the gateway's WebSocket reaches POST
 // /api/pipelines/:pipelineId/runs as a service call: the gateway holds the
@@ -55,6 +56,15 @@ export function serviceOnBehalfOf(req: Request, res: Response, next: NextFunctio
   if (typeof userId !== 'string' || !ID.test(userId)
     || (orgId !== undefined && orgId !== null && (typeof orgId !== 'string' || !ID.test(orgId)))) {
     res.status(400).json({ error: 'ON_BEHALF_OF_INVALID' });
+    return;
+  }
+  // An interview guest (lib/guestToken.ts) is held to guest rules here too:
+  // the gateway signs for whoever holds the socket, and a candidate's names
+  // `guest:<inviteId>`. No route behind this middleware is open to a guest, so
+  // it gets the guest gate's one answer and never becomes a principal.
+  if (isGuestSubject(userId)) {
+    log.warn({ path: req.originalUrl }, 'onBehalfOf names an interview guest — refused');
+    res.status(404).json({ error: 'Not found', code: 'guest_out_of_scope' });
     return;
   }
   req.user = { sub: userId, ...(typeof orgId === 'string' ? { orgId } : {}) };
