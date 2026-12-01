@@ -3,7 +3,11 @@
 Dated entries for changes other repos or operators need to know about. Commit
 messages remain the detailed record.
 
-## Unreleased — follows live-video-streaming's captions secret and publish control
+## 2026-12-01 — 0.2.0, interview guests and recording; follows live-video-streaming's captions secret and publish control
+
+Minor bump because `refresh-token` no longer forwards a client-chosen `role` (below).
+
+- **Interviews tenant.** Lobby authority governs `interviews` by default (`LOBBY_AUTHORITY_TENANTS` now defaults to orgiq, assessment and interviews). An interview guest (named directly or through the gateway's on-behalf-of signature) is held to guest rules: its realtime token is refused everywhere but its own video session, its create, join and call binding wait for the waiting room, and the guest gate takes a per-route allowlist of body keys. An interview's call records only on the BFF's answer, recording routes are panel-side only, and mid-call recording follows the newest BFF answer by `decisionVersion` (at an equal version a no beats a yes).
 
 - **New env `LIVE_CAPTIONS_SHARED_SECRET`** (= the live-captions sidecar's `LIVE_CAPTIONS_SHARED_SECRET`): sent as `X-Live-Captions-Secret` on voice-capture POSTs to the sidecar, which now answers 401 without it. Unset sends no header and logs one warning; only a sidecar in `INSECURE_DEV_MODE` with no secret accepts that. A sidecar 401 is logged as `voice.capture.sidecar_unauthorized` and answered 502. Call-caption taps need no change here: the video service adds the header itself when its `LIVE_CAPTIONS_SHARED_SECRET` and `LIVE_CAPTIONS_ORIGIN` are set and `LIVE_CAPTIONS_SINK_URL`'s origin matches.
 - **`POST /api/video/sessions/:id/refresh-token` no longer forwards `role`.** The token's role is the one recorded at join, or set by the host since; a `role` in the body is ignored. A video-service 409 (role change refused) is answered 409 `{ error, role }`, a 403 `publish_revoked` is passed on as 403 `{ error, reason: 'publish_revoked' }`, and a 401/403 refusing platform-api's own service token is 502 instead of a 401/403 to the browser.
