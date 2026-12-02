@@ -3,6 +3,11 @@
 Dated entries for changes other repos or operators need to know about. Commit
 messages remain the detailed record.
 
+## 2026-12-01 — 0.2.1, pipeline-runtime 1.8.2, event-catalog 0.10.9, service-runtime 0.8.1, distributed-core 0.52.0
+
+- Pins move: pipeline-runtime 1.5.3 to 1.8.2 (1dc7ccfe; a run waiting for a person survives a restart and stays approvable), event-catalog 0.10.7 to 0.10.9 (2b7bcc30), service-runtime 0.7.3 to 0.8.1 (b4dcec13), distributed-core 0.51.2 to 0.52.0 (db7d7299). No code change.
+- realtime-modules stays at 0.146.5: 0.157.1 fails the typecheck in `src/work-graph` (its `ViewerWorkNode` and `WorkGraphReducer` contracts moved away from this repo's copies), so that bump needs its own change.
+
 ## 2026-12-01 — 0.2.0, interview guests and recording; follows live-video-streaming's captions secret and publish control
 
 Minor bump because `refresh-token` no longer forwards a client-chosen `role` (below).
