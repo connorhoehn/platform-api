@@ -1,6 +1,6 @@
 {
   "name": "@connorhoehn/platform-api",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "engines": {
     "node": ">=20"
   },
@@ -26,7 +26,7 @@
     "@aws-sdk/lib-dynamodb": "^3.1010.0",
     "@connorhoehn/event-catalog": "github:connorhoehn/event-catalog#2b7bcc3062d2732f76fae8be8082560fd2ab5f39",
     "@connorhoehn/pipeline-runtime": "github:connorhoehn/pipeline-runtime#1dc7ccfe785a04c450840d95a9c32abc591967b7",
-    "@connorhoehn/realtime-modules": "github:connorhoehn/realtime-modules#b5a8632bca64322df64b55c57dad821f8a404ad0",
+    "@connorhoehn/realtime-modules": "github:connorhoehn/realtime-modules#2eb845cf925fe0f1c67352a38a36e8138928a4bb",
     "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#b4dcec13d01d7cda4d88b523a22a658e1d9fe064",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/auto-instrumentations-node": "^0.77.0",

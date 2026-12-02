@@ -25,17 +25,9 @@ export type WorkSourceKind =
   | 'conversation'
   | 'meeting';
 
-export type WorkNodeKind =
-  | 'project'
-  | 'terminal'
-  | 'agent'
-  | 'run'
-  | 'document'
-  | 'change'
-  | 'conversation'
-  | 'meeting'
-  | 'transcript'
-  | 'task';
+// The node kinds come from the library itself: a copy fell behind when it added 'subject'.
+export type { WorkNodeKind } from '@connorhoehn/realtime-modules/work-graph';
+import type { WorkNodeKind } from '@connorhoehn/realtime-modules/work-graph';
 
 export type WorkRelation =
   | 'works-on'
